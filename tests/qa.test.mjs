@@ -1060,6 +1060,7 @@ test('ClassLibrary renders all 8 RO Job Classes, portraits, ultimates, fallbacks
     'add column if not exists class_proc',
     "when p.job_class = 'hunter' then 2.0",
     "when pl.job_class = 'bard' then 4",
+    "class_shield = coalesce(job_class = 'priest'",
   ]) {
     assert.ok(sql.includes(token), `Missing expected SQL definition: ${token}`)
   }

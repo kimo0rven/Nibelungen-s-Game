@@ -439,7 +439,7 @@ begin
   -- Optional RO Job Classes (all 8 classes, respecting enabled_classes & hide_card_classes).
   if coalesce((qz.settings ->> 'classes')::boolean, false) then
     v_class := public.resolve_class(qz.settings, p_class);
-    v_shield := (v_class = 'priest') or (v_class = 'crusader' and v_team_mode);
+    v_shield := coalesce((v_class = 'priest') or (v_class = 'crusader' and v_team_mode), false);
   end if;
 
   -- Team mode: auto-balance into the smallest team.
@@ -479,7 +479,7 @@ begin
 
   v_team_mode := coalesce((qz.settings ->> 'team_mode')::boolean, false);
   v_class := public.resolve_class(qz.settings, p_class);
-  v_shield := (v_class = 'priest') or (v_class = 'crusader' and v_team_mode);
+  v_shield := coalesce((v_class = 'priest') or (v_class = 'crusader' and v_team_mode), false);
 
   update players set job_class = v_class, class_shield = v_shield where id = pl.id returning * into pl;
   if coalesce((qz.settings ->> 'cards')::boolean, true) then
@@ -1773,7 +1773,7 @@ begin
     delete from card_effects where quiz_id = p_quiz;
     update player_hands set cards = '{}'::jsonb where player_id in (select id from players where quiz_id = p_quiz);
     update players set score = 0, streak = 0, violations = 0,
-      class_shield = (job_class = 'priest' or (job_class = 'crusader' and coalesce((qz.settings ->> 'team_mode')::boolean, false))),
+      class_shield = coalesce(job_class = 'priest' or (job_class = 'crusader' and coalesce((qz.settings ->> 'team_mode')::boolean, false)), false),
       mulligan_used = false, skill_used = false
       where quiz_id = p_quiz;
     if coalesce((qz.settings ->> 'cards')::boolean, true) then
