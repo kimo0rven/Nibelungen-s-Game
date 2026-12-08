@@ -16,6 +16,7 @@ import Leaderboard from '../components/Leaderboard'
 import QuestionBoard from '../components/QuestionBoard'
 import Timer from '../components/Timer'
 import MuteButton from '../components/MuteButton'
+import HowToPlayModal from '../components/HowToPlayModal'
 import MySummary from '../components/MySummary'
 import Podium from '../components/Podium'
 import { useAntiCheat } from '../lib/useAntiCheat'
@@ -32,6 +33,7 @@ export default function Play() {
   const [rejoin, setRejoin] = useState(false)
   const [pin, setPin] = useState('')
   const [jobClass, setJobClass] = useState('knight')
+  const [showHelp, setShowHelp] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -108,76 +110,109 @@ export default function Play() {
       </div>
     )
 
-  if (!player)
+  if (!player) {
+    const showClasses = !rejoin && info.classes
+    const avail = showClasses ? enabledClassesFor(info) : []
+    const cardsEnabled = info.cards !== false
+    const selectedCls = avail.find((c) => c.id === jobClass) ?? avail[0] ?? null
     return (
       <div className="game-page center-page">
         <MuteButton className="corner" />
-        <form className="pixel-box join-box pop-in" onSubmit={join}>
-          <h2>{info.title}</h2>
-          <label htmlFor="name">CHOOSE YOUR NAME</label>
-          <input
-            id="name"
-            className="input"
-            autoFocus
-            maxLength={20}
-            autoComplete="off"
-            placeholder="Player 1"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          {rejoin && (
-            <>
-              <label htmlFor="pin">YOUR REJOIN PIN</label>
+        <HowToPlayModal open={showHelp} onClose={() => setShowHelp(false)} cardsOn={cardsEnabled} />
+        <form className={`pixel-box join-box pop-in ${showClasses ? 'join-wide' : ''}`} onSubmit={join}>
+          <div className="join-head">
+            <h2>{info.title}</h2>
+            <button
+              type="button"
+              className="btn small ghost htp-inline-btn"
+              onClick={() => {
+                sfx.click()
+                setShowHelp(true)
+              }}
+            >
+              ? HOW TO PLAY
+            </button>
+          </div>
+
+          <div className={showClasses ? 'join-name-row' : 'join-name-stack'}>
+            <div className="join-field">
+              <label htmlFor="name">CHOOSE YOUR NAME</label>
               <input
-                id="pin"
+                id="name"
                 className="input"
-                maxLength={6}
+                autoFocus
+                maxLength={20}
                 autoComplete="off"
-                placeholder="ABC123"
-                value={pin}
-                onChange={(e) => setPin(e.target.value.toUpperCase())}
+                placeholder="Player 1"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
               />
-            </>
-          )}
-          {!rejoin && info.classes && (() => {
-            const avail = enabledClassesFor(info)
-            const cardsEnabled = info.cards !== false
-            return (
-              <div className="class-picker">
-                <div className="class-label">
-                  CHOOSE YOUR JOB CLASS{!cardsEnabled ? ' (TRIVIA MODE)' : ''}
-                </div>
-                <div className="class-grid">
-                  {avail.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`class-opt ${jobClass === c.id ? 'sel' : ''}`}
-                      style={{ '--cc': c.color }}
-                      onClick={() => {
-                        sfx.select()
-                        setJobClass(c.id)
-                      }}
-                    >
-                      <ClassArt id={c.id} className="class-opt-art" />
-                      <b>{c.name}</b>
-                      <small>{effectivePerk(c, cardsEnabled)}</small>
-                    </button>
-                  ))}
-                </div>
+            </div>
+            {rejoin && (
+              <div className="join-field">
+                <label htmlFor="pin">YOUR REJOIN PIN</label>
+                <input
+                  id="pin"
+                  className="input"
+                  maxLength={6}
+                  autoComplete="off"
+                  placeholder="ABC123"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.toUpperCase())}
+                />
               </div>
-            )
-          })()}
+            )}
+          </div>
+
+          {showClasses && (
+            <div className="class-picker">
+              <div className="class-label">
+                CHOOSE YOUR JOB CLASS{!cardsEnabled ? ' (TRIVIA MODE)' : ''}
+              </div>
+              <div className="class-grid join-class-grid">
+                {avail.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`class-opt join-class-opt ${jobClass === c.id ? 'sel' : ''}`}
+                    style={{ '--cc': c.color }}
+                    onClick={() => {
+                      sfx.select()
+                      setJobClass(c.id)
+                    }}
+                  >
+                    <ClassArt id={c.id} className="class-opt-art sm" />
+                    <b>{c.name}</b>
+                    <small>{effectivePerk(c, cardsEnabled)}</small>
+                  </button>
+                ))}
+              </div>
+              {selectedCls && (
+                <div className="class-preview-strip" style={{ borderColor: selectedCls.color }}>
+                  <ClassArt id={selectedCls.id} className="class-preview-art" />
+                  <div className="class-preview-text">
+                    <b style={{ color: selectedCls.color }}>{selectedCls.name}</b>
+                    <span>{effectivePerk(selectedCls, cardsEnabled)}</span>
+                    <small>★ 1× Ultimate ({selectedCls.ultimate}): {effectiveUltimateDesc(selectedCls, cardsEnabled)}</small>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {error && <p className="error-text">{error}</p>}
-          <button className="btn big" disabled={busy || !name.trim() || (rejoin && pin.length < 6)}>
-            {busy ? '…' : rejoin ? 'REJOIN ▶' : 'ENTER ▶'}
-          </button>
-          <button type="button" className="btn link" onClick={() => { setRejoin((r) => !r); setError(null) }}>
-            {rejoin ? 'New player' : 'Lost connection? Rejoin with PIN'}
-          </button>
+          <div className="join-actions">
+            <button className="btn big" disabled={busy || !name.trim() || (rejoin && pin.length < 6)}>
+              {busy ? '…' : rejoin ? 'REJOIN ▶' : 'ENTER ▶'}
+            </button>
+            <button type="button" className="btn link" onClick={() => { setRejoin((r) => !r); setError(null) }}>
+              {rejoin ? 'New player' : 'Lost connection? Rejoin with PIN'}
+            </button>
+          </div>
         </form>
       </div>
     )
+  }
 
   return <PlayGame quizId={info.id} player={player} onKicked={handleKicked} />
 }
@@ -197,6 +232,7 @@ function PlayGame({ quizId, player, onKicked }) {
   const [dismissedAnnounce, setDismissedAnnounce] = useState(null)
   const [switchingClass, setSwitchingClass] = useState(false)
   const [castingSkill, setCastingSkill] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
 
   const q = quiz && questions.find((x) => x.idx === quiz.current_index)
   const qid = q?.id
@@ -445,10 +481,14 @@ function PlayGame({ quizId, player, onKicked }) {
       </span>
       {showStreaks && (me?.streak ?? 0) >= 2 && <span className="streak">🔥{me.streak}</span>}
       <span>SCORE <b className="pop" key={me?.score}>{me?.score ?? 0}</b></span>
+      <button type="button" className="mute-btn" onClick={() => { sfx.click(); setShowHelp(true) }} title="How to Play" aria-label="How to Play">
+        ?
+      </button>
       <button type="button" className="mute-btn" onClick={showPin} title="Rejoin PIN" aria-label="Show rejoin PIN">
         {pinShown ? pinShown : '🔑'}
       </button>
       <MuteButton />
+      <HowToPlayModal open={showHelp} onClose={() => setShowHelp(false)} cardsOn={cardsOn} />
     </header>
   )
 

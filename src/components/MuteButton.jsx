@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { soundStore, sfx, TRACK_LIST } from '../lib/sound'
 
 export default function MuteButton({ className = '' }) {
-  const s = useSyncExternalStore(soundStore.subscribe, soundStore.getSnapshot)
+  const s = useSyncExternalStore(soundStore.subscribe, soundStore.getSnapshot, soundStore.getSnapshot)
   const [open, setOpen] = useState(false)
   const wrapRef = useRef(null)
 

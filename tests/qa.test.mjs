@@ -1065,3 +1065,27 @@ test('ClassLibrary renders all 8 RO Job Classes, portraits, ultimates, fallbacks
     assert.ok(sql.includes(token), `Missing expected SQL definition: ${token}`)
   }
 })
+
+test('Home includes How to Play button and HowToPlayModal renders guide tabs', async () => {
+  const { default: Home } = await mod('/src/pages/Home.jsx')
+  const { default: HowToPlayModal } = await mod('/src/components/HowToPlayModal.jsx')
+
+  const homeHtml = renderToStaticMarkup(
+    React.createElement(MemoryRouter, null, React.createElement(Home)),
+  )
+  assert.ok(homeHtml.includes('HOW TO PLAY'))
+
+  const closedHtml = renderToStaticMarkup(
+    React.createElement(HowToPlayModal, { open: false, onClose: () => {} }),
+  )
+  assert.equal(closedHtml, '')
+
+  const openHtml = renderToStaticMarkup(
+    React.createElement(HowToPlayModal, { open: true, onClose: () => {}, cardsOn: true }),
+  )
+  assert.ok(openHtml.includes('HOW TO PLAY'))
+  assert.ok(openHtml.includes('Basics'))
+  assert.ok(openHtml.includes('Cards'))
+  assert.ok(openHtml.includes('Classes'))
+  assert.ok(openHtml.includes('2-second reading grace period'))
+})
