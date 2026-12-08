@@ -28,13 +28,15 @@ function audio() {
   }
   sfxBus.gain.value = settings.sfx
   musicBus.gain.value = settings.music
-  if (ctx.state === 'suspended') ctx.resume()
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {})
   return ctx
 }
 
 const live = new Set()
 function tone(freq, at, dur, type = 'square', vol = 0.06, bus = 'sfx', track = false) {
   const c = audio()
+  // Never queue oscillators while autoplay-suspended, or they stack at t=0 and burst on first click.
+  if (c.state !== 'running') return
   const o = c.createOscillator()
   const g = c.createGain()
   const t = c.currentTime + at
@@ -71,7 +73,7 @@ export const sfx = {
 
 const TRACKS = {
   battle: {
-    label: 'War Drums',
+    label: 'Prontera March',
     step: 0.16,
     lead: [440, 523, 659, 523, 440, 523, 698, 659, 392, 494, 587, 494, 330, 392, 440, 523],
     leadType: 'square',
@@ -79,7 +81,7 @@ const TRACKS = {
     drums: true,
   },
   valhalla: {
-    label: 'Halls of Valhalla',
+    label: 'Midgard Melody',
     step: 0.3,
     lead: [330, 392, 440, 392, 330, 294, 330, 392, 262, 330, 392, 330, 294, 262, 247, 294],
     leadType: 'triangle',
@@ -99,6 +101,28 @@ export const TRACK_LIST = [...Object.entries(TRACKS).map(([id, t]) => ({ id, lab
 
 let musicTimer
 let wantMusic = false
+let unlockBound = false
+
+function bindUnlock() {
+  if (unlockBound || typeof window === 'undefined') return
+  unlockBound = true
+  const unlock = () => {
+    window.removeEventListener('pointerdown', unlock)
+    window.removeEventListener('keydown', unlock)
+    unlockBound = false
+    const c = audio()
+    if (c.state === 'suspended') {
+      c.resume().then(() => {
+        if (wantMusic && !musicTimer) runMusic()
+      }).catch(() => {})
+    } else if (wantMusic && !musicTimer) {
+      runMusic()
+    }
+  }
+  window.addEventListener('pointerdown', unlock, { passive: true })
+  window.addEventListener('keydown', unlock, { passive: true })
+}
+
 function runMusic() {
   clearTimeout(musicTimer)
   musicTimer = null
@@ -111,8 +135,20 @@ function runMusic() {
   })
   live.clear()
   const tr = TRACKS[settings.track]
-  if (!wantMusic || settings.muted || !tr) return
+  if (!wantMusic || settings.muted || settings.music <= 0 || !tr) return
+  const c = audio()
+  if (c.state !== 'running') {
+    bindUnlock()
+    c.resume().then(() => {
+      if (wantMusic && !musicTimer && c.state === 'running') runMusic()
+    }).catch(() => {})
+    return
+  }
   const bar = () => {
+    if (!wantMusic || settings.muted || settings.music <= 0 || !ctx || ctx.state !== 'running') {
+      musicTimer = null
+      return
+    }
     const s = tr.step
     tr.lead.forEach((f, i) => tone(f, i * s, s * 0.75, tr.leadType, 0.018, 'music', true))
     tr.bass.forEach((f, i) => tone(f, i * s * 2, s * 1.75, 'triangle', 0.05, 'music', true))
@@ -132,7 +168,11 @@ export function stopMusic() {
 
 function emit() {
   settings = { ...settings }
-  localStorage.setItem(KEY, JSON.stringify(settings))
+  try {
+    localStorage.setItem(KEY, JSON.stringify(settings))
+  } catch {
+    /* ignore quota or restricted storage */
+  }
   if (ctx) {
     sfxBus.gain.value = settings.sfx
     musicBus.gain.value = settings.music
@@ -153,8 +193,10 @@ export const soundStore = {
   },
   set(patch) {
     const trackChanged = patch.track && patch.track !== settings.track
+    const wasZero = settings.music <= 0
     Object.assign(settings, patch)
+    const isZero = settings.music <= 0
     emit()
-    if (trackChanged || 'muted' in patch) runMusic()
+    if (trackChanged || 'muted' in patch || wasZero !== isZero) runMusic()
   },
 }

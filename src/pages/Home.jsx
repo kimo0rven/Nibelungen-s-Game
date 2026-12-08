@@ -15,7 +15,7 @@ export default function Home() {
         <h1 className="logo glitch">
           <span>NIBELUNGEN'S</span> <span className="alt">GAME</span>
         </h1>
-        <p className="blink">THE END OF DAYS AWAITS</p>
+        <p className="blink">A NEW ADVENTURE AWAITS</p>
         <form
           className="pixel-box join-box"
           onSubmit={(e) => {
@@ -25,7 +25,7 @@ export default function Home() {
             navigate(`/play/${code.trim().toUpperCase()}`)
           }}
         >
-          <label htmlFor="code">BATTLE CODE</label>
+          <label htmlFor="code">PORTAL CODE</label>
           <input
             id="code"
             className="input code-input"

@@ -1,23 +1,26 @@
 import { sfx } from '../lib/sound'
-import { useEffect } from 'react'
-import { teamOf, teamStandings } from '../lib/teams'
+import { useEffect, useRef } from 'react'
+import { sortPlayers, teamOf, teamStandings } from '../lib/teams'
+import { classOf } from '../lib/classes'
 
 const ROW = 52
 const MEDALS = ['🥇', '🥈', '🥉']
 
 // Rows are absolutely positioned by rank so they slide when the order changes.
-export default function Leaderboard({ players, meId, showFlags = false, teamCount = 0, showStreaks = false, onKick }) {
-  const sorted = [...players].sort((a, b) => b.score - a.score || a.joined_at.localeCompare(b.joined_at))
+export default function Leaderboard({ players, meId, showFlags = false, teamCount = 0, showStreaks = false, onKick, onSelect }) {
+  const sorted = sortPlayers(players)
   const rank = new Map(sorted.map((p, i) => [p.id, i]))
   const meScore = players.find((p) => p.id === meId)?.score
+  const prevScore = useRef(meScore)
   useEffect(() => {
-    if (meScore) sfx.select()
+    if (prevScore.current != null && meScore != null && meScore > prevScore.current) sfx.select()
+    prevScore.current = meScore
   }, [meScore])
   const teams = teamCount ? teamStandings(players, teamCount) : []
 
   return (
     <aside className="leaderboard pixel-box">
-      <h3>⚔ Hall of Valhalla</h3>
+      <h3>⚔ Adventurer Ranks</h3>
       {teams.length > 0 && (
         <ul className="team-board">
           {teams.map((t) => (
@@ -42,7 +45,16 @@ export default function Leaderboard({ players, meId, showFlags = false, teamCoun
               >
                 <span className="lb-rank">{MEDALS[r] || `${r + 1}.`}</span>
                 {teamCount > 0 && p.team != null && <span className="lb-team" style={{ background: teamOf(p.team).color }} title={teamOf(p.team).name} />}
-                <span className="lb-name">{p.name}</span>
+                {classOf(p.job_class) && (
+                  <span className="lb-class" title={`${classOf(p.job_class).name}: ${classOf(p.job_class).perk}`}>
+                    {classOf(p.job_class).icon}
+                  </span>
+                )}
+                {onSelect ? (
+                  <button type="button" className="lb-name lb-name-btn" title="View answers" onClick={() => onSelect(p)}>{p.name}</button>
+                ) : (
+                  <span className="lb-name">{p.name}</span>
+                )}
                 {showStreaks && p.streak >= 2 && <span className="lb-streak" title={`${p.streak} correct in a row`}>🔥{p.streak}</span>}
                 {showFlags && p.violations > 0 && (
                   <span className="lb-flag" title={`${p.violations} anti-cheat flags`}>⚠{p.violations}</span>

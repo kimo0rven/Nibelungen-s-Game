@@ -54,6 +54,7 @@ create table if not exists public.questions (
   points int not null default 1000 check (points between 0 and 10000)
 );
 alter table public.questions add column if not exists extra jsonb not null default '[]';
+alter table public.questions add column if not exists is_mvp boolean not null default false;
 alter table public.questions drop constraint if exists questions_type_check;
 alter table public.questions add constraint questions_type_check
   check (type in ('single','multiple','true_false','text','number','ordering','matching','pin'));
@@ -77,7 +78,9 @@ create table if not exists public.players (
 alter table public.players add column if not exists violations int not null default 0;
 alter table public.players add column if not exists team int;
 alter table public.players add column if not exists streak int not null default 0;
-alter table public.players add column if not exists powerups jsonb not null default '{"fifty":1,"double":1,"skip":1}';
+alter table public.players add column if not exists job_class text;
+alter table public.players add column if not exists class_shield boolean not null default false;
+alter table public.players add column if not exists mulligan_used boolean not null default false;
 -- Duplicate-join protection: one seat per device identity AND one per (case-insensitive) name.
 create unique index if not exists players_quiz_user_uq on public.players (quiz_id, user_id);
 create unique index if not exists players_quiz_name_uq on public.players (quiz_id, lower(name));
@@ -112,6 +115,7 @@ create table if not exists public.answers (
 );
 alter table public.answers add column if not exists bonus int not null default 0;
 alter table public.answers add column if not exists skipped boolean not null default false;
+alter table public.answers add column if not exists base_points int not null default 0;
 create index if not exists answers_quiz_idx on public.answers (quiz_id);
 
 -- Card hands are kept apart from `players` (which every player can read) so hands stay private.
@@ -233,7 +237,10 @@ language sql stable as $$ select now() $$;
 
 create or replace function public.get_quiz_public(p_code text) returns jsonb
 language sql stable security definer set search_path = public as $$
-  select jsonb_build_object('id', id, 'title', title, 'description', description, 'status', status)
+  select jsonb_build_object(
+    'id', id, 'title', title, 'description', description, 'status', status,
+    'classes', coalesce((settings ->> 'classes')::boolean, false)
+  )
   from quizzes where join_code = upper(trim(p_code))
 $$;
 
@@ -243,35 +250,75 @@ language sql immutable as $$
   select jsonb_set(p_cards, array[p_kind], to_jsonb(coalesce((p_cards ->> p_kind)::int, 0) + 1), true)
 $$;
 
--- 40% hostile, 50% self cards, 10% passive immunity.
-create or replace function public.random_card() returns text
+-- 40% hostile, 45% self cards, 15% passive immunity.
+-- Automatically filters out cards that cannot be used in the quiz (visuals off, no choice Qs, no 3+ single Qs).
+create or replace function public.random_card(p_quiz uuid default null) returns text
 language plpgsql volatile as $$
 declare
   r double precision := random();
-  hostile text[] := array['metaller','hatii','dragonoid','savage','requiem','familiar','plankton','kraken','boa','skeleton'];
-  -- Phreeoni appears once, the others twice, so it is about half as common as any other self card.
-  selfc text[] := array['atroce','atroce','ghostring','ghostring','angeling','angeling','osiris','osiris','doppel','doppel','phreeoni'];
-  passive text[] := array['maarduk','giearth','hardexp'];
+  visuals_on boolean := true;
+  has_choice boolean := true;
+  has_doppel boolean := true;
+  q_total int := 0;
+  hostile text[];
+  selfc text[];
+  passive text[];
 begin
-  if r < 0.4 then return hostile[1 + floor(random() * array_length(hostile, 1))::int];
-  elsif r < 0.9 then return selfc[1 + floor(random() * array_length(selfc, 1))::int];
+  if p_quiz is not null then
+    select coalesce((settings ->> 'visual_effects')::boolean, true) into visuals_on from quizzes where id = p_quiz;
+    select count(*) into q_total from questions where quiz_id = p_quiz;
+    if q_total > 0 then
+      select exists (select 1 from questions where quiz_id = p_quiz and type in ('single', 'multiple', 'true_false')) into has_choice;
+      select exists (select 1 from questions where quiz_id = p_quiz and type = 'single' and jsonb_array_length(options) >= 3) into has_doppel;
+    end if;
+  end if;
+
+  hostile := array['metaller','hatii','kraken','boa','skeleton'];
+  if has_choice then hostile := hostile || array['dragonoid']; end if;
+  if visuals_on then
+    hostile := hostile || array['savage','familiar','plankton'];
+    if has_choice then hostile := hostile || array['requiem']; end if;
+  end if;
+
+  -- Angeling and Phreeoni are rare (1x weight); other self cards have 2x weight.
+  selfc := array['atroce','atroce','ghostring','ghostring','osiris','osiris','angeling','phreeoni'];
+  if has_doppel then selfc := selfc || array['doppel','doppel']; end if;
+
+  passive := array['maarduk','hardexp'];
+  if visuals_on then passive := passive || array['giearth']; end if;
+
+  if r < 0.40 then return hostile[1 + floor(random() * array_length(hostile, 1))::int];
+  elsif r < 0.85 then return selfc[1 + floor(random() * array_length(selfc, 1))::int];
   else return passive[1 + floor(random() * array_length(passive, 1))::int];
   end if;
 end $$;
 
+-- Deals up to p_n cards, respecting a soft hand cap of 6 cards total.
 create or replace function public.deal_hand(p_player uuid, p_n int) returns void
 language plpgsql security definer set search_path = public as $$
+declare
+  v_quiz uuid;
+  cur_total int := 0;
+  to_deal int;
 begin
   insert into player_hands (player_id) values (p_player) on conflict do nothing;
-  for i in 1..p_n loop
-    update player_hands set cards = public.add_card(cards, public.random_card()) where player_id = p_player;
+  select quiz_id into v_quiz from players where id = p_player;
+  select coalesce(sum(v::int), 0) into cur_total
+    from player_hands, jsonb_each_text(cards) as e(k, v)
+    where player_id = p_player;
+  to_deal := least(p_n, greatest(0, 6 - cur_total));
+  for i in 1..to_deal loop
+    update player_hands set cards = public.add_card(cards, public.random_card(v_quiz)) where player_id = p_player;
   end loop;
 end $$;
 
-create or replace function public.join_quiz(p_code text, p_name text) returns jsonb
+drop function if exists public.join_quiz(text, text);
+create or replace function public.join_quiz(p_code text, p_name text, p_class text default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   qz quizzes; pl players; teams int; t int;
+  v_class text := null;
+  v_draw int;
   nm text := trim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g'));
 begin
   if auth.uid() is null then raise exception 'not_authenticated'; end if;
@@ -292,6 +339,15 @@ begin
     raise exception 'banned';
   end if;
 
+  -- Optional RO Job Classes.
+  if coalesce((qz.settings ->> 'classes')::boolean, false) then
+    if p_class in ('knight', 'wizard', 'priest', 'assassin', 'merchant') then
+      v_class := p_class;
+    else
+      v_class := 'knight';
+    end if;
+  end if;
+
   -- Team mode: auto-balance into the smallest team.
   if coalesce((qz.settings ->> 'team_mode')::boolean, false) then
     teams := greatest(2, least(6, coalesce((qz.settings ->> 'team_count')::int, 2)));
@@ -301,12 +357,17 @@ begin
   end if;
 
   begin
-    insert into players (quiz_id, user_id, name, team) values (qz.id, auth.uid(), nm, t) returning * into pl;
+    insert into players (quiz_id, user_id, name, team, job_class, class_shield)
+      values (qz.id, auth.uid(), nm, t, v_class, (v_class = 'priest')) returning * into pl;
   exception when unique_violation then
     raise exception 'name_taken';
   end;
   insert into player_secrets (player_id, pin) values (pl.id, public.gen_pin());
-  if coalesce((qz.settings ->> 'cards')::boolean, true) then perform public.deal_hand(pl.id, 3); end if;
+  -- Late joiners get 4 starting cards instead of 3; Wizards get +1 extra starting card.
+  if coalesce((qz.settings ->> 'cards')::boolean, true) then
+    v_draw := (case when qz.status = 'live' then 4 else 3 end) + (case when v_class = 'wizard' then 1 else 0 end);
+    perform public.deal_hand(pl.id, v_draw);
+  end if;
   return to_jsonb(pl);
 end $$;
 
@@ -320,15 +381,20 @@ $$;
 -- {error} rather than raising so the attempt counter is not rolled back.
 create or replace function public.rejoin_quiz(p_code text, p_name text, p_pin text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare qz quizzes; pl players; sec player_secrets;
+declare
+  qz quizzes; pl players; sec player_secrets;
+  nm text := trim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g'));
 begin
   if auth.uid() is null then raise exception 'not_authenticated'; end if;
   select * into qz from quizzes where join_code = upper(trim(p_code));
   if not found then raise exception 'quiz_not_found'; end if;
+  if exists (select 1 from bans where quiz_id = qz.id and user_id = auth.uid()) then
+    raise exception 'banned';
+  end if;
   if exists (select 1 from players where quiz_id = qz.id and user_id = auth.uid()) then
     raise exception 'already_joined';
   end if;
-  select * into pl from players where quiz_id = qz.id and lower(name) = lower(trim(coalesce(p_name, '')));
+  select * into pl from players where quiz_id = qz.id and lower(name) = lower(nm);
   if not found then return jsonb_build_object('error', 'rejoin_failed'); end if;
   select * into sec from player_secrets where player_id = pl.id;
   if sec.attempts >= 5 then return jsonb_build_object('error', 'pin_locked'); end if;
@@ -359,9 +425,11 @@ create or replace function public.submit_answer(p_quiz uuid, p_answer jsonb) ret
 language plpgsql security definer set search_path = public as $$
 declare
   qz quizzes; pl players; q questions; k jsonb;
-  elapsed numeric; ok boolean := false; pts int := 0;
+  elapsed numeric; ok boolean := false; ratio numeric := 0; base_pts int := 0; pts int := 0;
   sel text[]; cor text[]; txt text; n numeric; dx numeric; dy numeric;
-  lim numeric; hotj jsonb; mult numeric := 1; fx record;
+  right_cnt int; wrong_cnt int; total_cnt int;
+  lim numeric; slow_lim numeric; q_pts numeric; speed numeric;
+  hotj jsonb; mult numeric := 1; fx record;
 begin
   select * into qz from quizzes where id = p_quiz;
   if not found or qz.status <> 'live' or qz.phase <> 'question' then raise exception 'not_accepting'; end if;
@@ -369,9 +437,15 @@ begin
   select * into pl from players where quiz_id = p_quiz and user_id = auth.uid();
   if not found then raise exception 'not_joined'; end if;
   select * into q from questions where quiz_id = p_quiz and idx = qz.current_index;
-  elapsed := extract(epoch from (now() - qz.question_started_at));
+  if not found then raise exception 'not_accepting'; end if;
+  elapsed := greatest(0, extract(epoch from (now() - qz.question_started_at)));
   lim := q.time_limit;
-  if exists (select 1 from card_effects where question_id = q.id and target_player_id = pl.id
+  select (data ->> 'limit')::numeric into slow_lim from card_effects
+    where question_id = q.id and target_player_id = pl.id and status = 'slow' and not blocked
+    limit 1;
+  if slow_lim is not null then
+    lim := slow_lim;
+  elsif exists (select 1 from card_effects where question_id = q.id and target_player_id = pl.id
              and status = 'slow' and not blocked) then
     lim := lim * 0.7;
   end if;
@@ -388,53 +462,124 @@ begin
   select key into k from question_keys where question_id = q.id;
 
   if q.type in ('single', 'multiple', 'true_false') then
-    select coalesce(array_agg(x order by x), '{}') into sel
+    select coalesce(array_agg(distinct x order by x), '{}') into sel
       from jsonb_array_elements_text(coalesce(p_answer -> 'selected', '[]'::jsonb)) x;
-    select coalesce(array_agg(x order by x), '{}') into cor
+    select coalesce(array_agg(distinct x order by x), '{}') into cor
       from jsonb_array_elements_text(coalesce(k -> 'correct', '[]'::jsonb)) x;
     ok := cardinality(sel) > 0 and sel = cor;
+    if q.type = 'multiple' then
+      total_cnt := cardinality(cor);
+      if ok then
+        ratio := 1;
+      elsif total_cnt > 0 and cardinality(sel) > 0 then
+        select count(*) into right_cnt from unnest(sel) s where s = any(cor);
+        select count(*) into wrong_cnt from unnest(sel) s where not (s = any(cor));
+        ratio := greatest(0, (right_cnt - wrong_cnt)::numeric / total_cnt);
+      end if;
+    else
+      ratio := case when ok then 1 else 0 end;
+    end if;
   elsif q.type = 'text' then
     txt := trim(coalesce(p_answer ->> 'text', ''));
     ok := txt <> '' and exists (
       select 1 from jsonb_array_elements_text(coalesce(k -> 'accepted', '[]'::jsonb)) a
       where case when coalesce((k ->> 'case_sensitive')::boolean, false)
                  then trim(a) = txt else lower(trim(a)) = lower(txt) end);
+    ratio := case when ok then 1 else 0 end;
   elsif q.type = 'number' then
-    n := (p_answer ->> 'number')::numeric;
+    begin
+      n := (p_answer ->> 'number')::numeric;
+    exception when invalid_text_representation or numeric_value_out_of_range then
+      raise exception 'invalid_answer';
+    end;
+    if n is null then raise exception 'invalid_answer'; end if;
     ok := abs(n - (k ->> 'value')::numeric) <= coalesce((k ->> 'tolerance')::numeric, 0);
+    ratio := case when ok then 1 else 0 end;
   elsif q.type = 'ordering' then
     ok := (p_answer -> 'order') = (k -> 'order');
+    if ok then
+      ratio := 1;
+    elsif jsonb_typeof(p_answer -> 'order') = 'array' then
+      select count(*) into total_cnt from jsonb_array_elements_text(coalesce(k -> 'order', '[]'::jsonb));
+      if total_cnt > 0 then
+        select count(*) into right_cnt
+          from jsonb_array_elements_text(k -> 'order') with ordinality as ko(val, ord)
+          join jsonb_array_elements_text(p_answer -> 'order') with ordinality as po(val, ord)
+            on po.ord = ko.ord and po.val = ko.val;
+        ratio := right_cnt::numeric / total_cnt;
+      end if;
+    end if;
   elsif q.type = 'matching' then
     ok := (p_answer -> 'pairs') = (k -> 'pairs');
+    if ok then
+      ratio := 1;
+    elsif jsonb_typeof(p_answer -> 'pairs') = 'object' then
+      select count(*) into total_cnt from jsonb_each_text(coalesce(k -> 'pairs', '{}'::jsonb));
+      if total_cnt > 0 then
+        select count(*) into right_cnt
+          from jsonb_each_text(k -> 'pairs') as kp(lk, rv)
+          where (p_answer -> 'pairs' ->> kp.lk) = kp.rv;
+        ratio := right_cnt::numeric / total_cnt;
+      end if;
+    end if;
   elsif q.type = 'pin' then
-    dx := (p_answer ->> 'x')::numeric - (k ->> 'x')::numeric;
-    dy := ((p_answer ->> 'y')::numeric - (k ->> 'y')::numeric) / greatest(coalesce((k ->> 'aspect')::numeric, 1), 0.1);
+    begin
+      dx := (p_answer ->> 'x')::numeric - (k ->> 'x')::numeric;
+      dy := ((p_answer ->> 'y')::numeric - (k ->> 'y')::numeric) / greatest(coalesce((k ->> 'aspect')::numeric, 1), 0.1);
+    exception when invalid_text_representation or numeric_value_out_of_range then
+      raise exception 'invalid_answer';
+    end;
+    if dx is null or dy is null then raise exception 'invalid_answer'; end if;
     ok := sqrt(dx * dx + dy * dy) <= (k ->> 'radius')::numeric;
+    ratio := case when ok then 1 else 0 end;
   end if;
   ok := coalesce(ok, false);
+  ratio := greatest(0, least(1, coalesce(ratio, 0)));
 
-  if ok then
-    pts := round(q.points * (1 - 0.5 * least(greatest(elapsed, 0) / q.time_limit, 1)));
+  if ratio > 0 then
+    -- 2-second reading grace period before speed decay begins; optional Ragnarok Finale (x2 on final question).
+    q_pts := q.points * case
+      when coalesce((qz.settings ->> 'finale_double')::boolean, false)
+           and qz.question_count > 1 and q.idx = qz.question_count - 1 then 2
+      else 1 end;
+    speed := 1 - 0.5 * least(greatest(elapsed - 2, 0) / greatest(q.time_limit - 2, 1), 1);
+    base_pts := round(q_pts * ratio * speed);
     for fx in select status, created_at from card_effects
       where question_id = q.id and not blocked
-        and ((target_player_id = pl.id and status in ('wound', 'poison', 'slow')) or (source_player_id = pl.id and status in ('boost', 'double')))
+        and ((target_player_id = pl.id and status in ('wound', 'poison'))
+             or (source_player_id = pl.id and status in ('boost', 'double', 'ghost')))
     loop
-      if fx.status = 'wound' then mult := mult * 0.7;
-      elsif fx.status = 'slow' then mult := mult * 0.7;
-      elsif fx.status = 'poison' then mult := mult * (1 - 0.4 * least(1, extract(epoch from (now() - fx.created_at)) / 6));
+      if fx.status = 'wound' then mult := mult * 0.65;
+      elsif fx.status = 'poison' then mult := mult * (1 - 0.5 * least(1, greatest(0, extract(epoch from (now() - fx.created_at))) / 6));
       elsif fx.status = 'double' then mult := mult * 2;
+      elsif fx.status = 'ghost' then mult := mult * 1.2;
       else mult := mult * 1.5;
       end if;
     end loop;
-    pts := round(pts * mult);
+    -- Assassin perk: +15% if answered within the first 5 seconds.
+    if pl.job_class = 'assassin' and elapsed <= 5 then
+      mult := mult * 1.15;
+    end if;
+    pts := round(base_pts * mult);
   end if;
 
-  begin
-    insert into answers (quiz_id, question_id, player_id, user_id, answer, is_correct, points, elapsed_ms)
-    values (p_quiz, q.id, pl.id, auth.uid(), p_answer, ok, pts, (elapsed * 1000)::int);
-  exception when unique_violation then
-    raise exception 'already_answered';
-  end;
+  if q.type in ('single', 'multiple', 'true_false') then
+    -- Choice answers can be changed until time is up; the latest pick (and its time) counts.
+    insert into answers (quiz_id, question_id, player_id, user_id, answer, is_correct, base_points, points, elapsed_ms)
+    values (p_quiz, q.id, pl.id, auth.uid(), p_answer, ok, base_pts, pts, (elapsed * 1000)::int)
+    on conflict (question_id, player_id) do update
+      set answer = excluded.answer, is_correct = excluded.is_correct, base_points = excluded.base_points,
+          points = excluded.points, elapsed_ms = excluded.elapsed_ms, created_at = now()
+      where not answers.skipped;
+    if not found then raise exception 'already_answered'; end if;
+  else
+    begin
+      insert into answers (quiz_id, question_id, player_id, user_id, answer, is_correct, base_points, points, elapsed_ms)
+      values (p_quiz, q.id, pl.id, auth.uid(), p_answer, ok, base_pts, pts, (elapsed * 1000)::int);
+    exception when unique_violation then
+      raise exception 'already_answered';
+    end;
+  end if;
   -- Score is applied (and the verdict revealed) only when the host's reveal runs after the timer.
   return jsonb_build_object('submitted', true);
 end $$;
@@ -445,6 +590,7 @@ declare
   qz quizzes; pl players; tg players; q questions; elapsed numeric;
   st text; secs double precision; self_card boolean := false; imm text;
   have int; hot jsonb := '[]'::jsonb; hidden jsonb := '[]'::jsonb; hotkey jsonb; exp timestamptz; is_blocked boolean := false;
+  v_constraint text; fx_data jsonb;
 begin
   select * into qz from quizzes where id = p_quiz;
   if not found or qz.status <> 'live' or qz.phase <> 'question' then raise exception 'not_accepting'; end if;
@@ -453,12 +599,12 @@ begin
   select * into pl from players where quiz_id = p_quiz and user_id = auth.uid();
   if not found then raise exception 'not_joined'; end if;
   select * into q from questions where quiz_id = p_quiz and idx = qz.current_index;
-  elapsed := extract(epoch from (now() - qz.question_started_at));
+  elapsed := greatest(0, extract(epoch from (now() - qz.question_started_at)));
   if elapsed > q.time_limit then raise exception 'time_up'; end if;
 
   case p_kind
     when 'metaller' then st := 'silence'; secs := 4;
-    when 'hatii' then st := 'freeze'; secs := 4;
+    when 'hatii' then st := 'freeze'; secs := 7;
     when 'dragonoid' then st := 'burn'; secs := 5;
     when 'savage' then st := 'stun'; secs := 4;
     when 'requiem' then st := 'confusion'; secs := 4;
@@ -488,6 +634,17 @@ begin
     raise exception 'card_unavailable';
   end if;
 
+  if self_card then
+    tg := pl;
+    perform 1 from player_hands where player_id = pl.id for update;
+  else
+    if p_target is null or p_target = pl.id then raise exception 'invalid_target'; end if;
+    select * into tg from players where id = p_target and quiz_id = p_quiz;
+    if not found then raise exception 'invalid_target'; end if;
+    -- Lock hands in deterministic order so concurrent attacks can't double-spend a passive shield or deadlock.
+    perform 1 from player_hands where player_id in (pl.id, tg.id) order by player_id for update;
+  end if;
+
   select coalesce((cards ->> p_kind)::int, 0) into have from player_hands where player_id = pl.id;
   if coalesce(have, 0) <= 0 then raise exception 'no_card'; end if;
   if exists (select 1 from card_effects where question_id = q.id and source_player_id = pl.id) then
@@ -495,7 +652,6 @@ begin
   end if;
 
   if self_card then
-    tg := pl;
     -- Self cards change how this question is answered or scored, so they must come before answering.
     if exists (select 1 from answers where question_id = q.id and player_id = pl.id) then
       raise exception 'already_answered';
@@ -513,16 +669,18 @@ begin
         limit (case when jsonb_array_length(q.options) >= 4 then 2 else 1 end)) s;
     elsif p_kind = 'osiris' then
       insert into answers (quiz_id, question_id, player_id, user_id, answer, is_correct, points, elapsed_ms, skipped)
-      values (p_quiz, q.id, pl.id, auth.uid(), '{"skipped":true}'::jsonb, false, 0, (elapsed * 1000)::int, true);
+      values (p_quiz, q.id, pl.id, auth.uid(), '{"skipped":true}'::jsonb, false, 0, greatest(0, (elapsed * 1000)::int), true);
     end if;
   else
-    if p_target is null or p_target = pl.id then raise exception 'invalid_target'; end if;
-    select * into tg from players where id = p_target and quiz_id = p_quiz;
-    if not found then raise exception 'invalid_target'; end if;
     if coalesce((qz.settings ->> 'team_mode')::boolean, false) and pl.team is not null and tg.team = pl.team then
       raise exception 'cannot_target_teammate';
     end if;
-    if exists (select 1 from answers where question_id = q.id and player_id = tg.id) then
+    -- Locked-in answers (non-choice or skipped) can't be targeted; editable choice answers stay targetable to prevent instant-click immunity.
+    if exists (
+      select 1 from answers
+      where question_id = q.id and player_id = tg.id
+        and (skipped or q.type not in ('single', 'multiple', 'true_false'))
+    ) then
       raise exception 'target_answered';
     end if;
     if exists (select 1 from card_effects where question_id = q.id and target_player_id = tg.id and status = 'ghost') then
@@ -538,6 +696,10 @@ begin
                 when st in ('wound', 'poison', 'slow') then 'hardexp' end;
     if exists (select 1 from card_effects where question_id = q.id and target_player_id = tg.id and status = 'immune') then
       is_blocked := true;
+    elsif tg.class_shield then
+      -- Priest perk (Kyrie Eleison): auto-blocks the first hostile card aimed at them.
+      update players set class_shield = false where id = tg.id;
+      is_blocked := true;
     elsif imm is not null and coalesce((select (cards ->> imm)::int from player_hands where player_id = tg.id), 0) > 0 then
       update player_hands set cards = jsonb_set(cards, array[imm], to_jsonb((cards ->> imm)::int - 1))
         where player_id = tg.id;
@@ -552,15 +714,69 @@ begin
       limit least(2, jsonb_array_length(q.options) - 1)) s;
   end if;
 
+  fx_data := jsonb_build_object('hot', hot, 'hidden', hidden);
+  if st = 'slow' and not is_blocked then
+    -- Always leave at least 4 seconds to react so late-cast Slow can't unfairly instant-kill.
+    fx_data := fx_data || jsonb_build_object(
+      'limit', round(greatest(q.time_limit * 0.7, least(q.time_limit::numeric, elapsed + 4)), 2)
+    );
+  end if;
+
   begin
     insert into card_effects (quiz_id, question_id, source_player_id, target_player_id, kind, status, blocked, expires_at, data)
-    values (p_quiz, q.id, pl.id, tg.id, p_kind, st, is_blocked, exp, jsonb_build_object('hot', hot, 'hidden', hidden));
+    values (p_quiz, q.id, pl.id, tg.id, p_kind, st, is_blocked, exp, fx_data);
   exception when unique_violation then
-    raise exception 'already_afflicted';
+    get stacked diagnostics v_constraint = constraint_name;
+    if v_constraint = 'card_effects_one_hostile' then
+      raise exception 'already_afflicted';
+    else
+      raise exception 'already_used';
+    end if;
   end;
+  -- If Kraken lands on a player who already picked a choice answer, apply the -35% cut right away (re-submitting recomputes cleanly).
+  if st = 'wound' and not is_blocked and q.type in ('single', 'multiple', 'true_false') then
+    update answers set points = round(points * 0.65)
+      where question_id = q.id and player_id = tg.id and not skipped and points > 0;
+  end if;
   update player_hands set cards = jsonb_set(cards, array[p_kind], to_jsonb((cards ->> p_kind)::int - 1))
     where player_id = pl.id;
   return jsonb_build_object('blocked', is_blocked, 'status', st, 'target', tg.name, 'self', self_card);
+end $$;
+
+-- Merchant class perk: once per quiz, trade 2 cards from hand for 1 fresh random card.
+create or replace function public.mulligan_cards(p_quiz uuid, p_drop_a text, p_drop_b text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  qz quizzes; pl players; h jsonb;
+  ca int; cb int; gained text;
+begin
+  select * into qz from quizzes where id = p_quiz;
+  if not found or qz.status <> 'live' or qz.phase <> 'question' then raise exception 'not_accepting'; end if;
+  if qz.paused_at is not null then raise exception 'paused'; end if;
+  if not coalesce((qz.settings ->> 'cards')::boolean, true) then raise exception 'cards_off'; end if;
+  select * into pl from players where quiz_id = p_quiz and user_id = auth.uid() for update;
+  if not found then raise exception 'not_joined'; end if;
+  if pl.job_class <> 'merchant' then raise exception 'forbidden'; end if;
+  if pl.mulligan_used then raise exception 'already_used'; end if;
+
+  select cards into h from player_hands where player_id = pl.id for update;
+  if h is null then raise exception 'no_card'; end if;
+  ca := coalesce((h ->> p_drop_a)::int, 0);
+  cb := coalesce((h ->> p_drop_b)::int, 0);
+  if p_drop_a = p_drop_b then
+    if ca < 2 then raise exception 'no_card'; end if;
+    h := jsonb_set(h, array[p_drop_a], to_jsonb(ca - 2));
+  else
+    if ca < 1 or cb < 1 then raise exception 'no_card'; end if;
+    h := jsonb_set(h, array[p_drop_a], to_jsonb(ca - 1));
+    h := jsonb_set(h, array[p_drop_b], to_jsonb(cb - 1));
+  end if;
+
+  gained := public.random_card(p_quiz);
+  h := public.add_card(h, gained);
+  update player_hands set cards = h where player_id = pl.id;
+  update players set mulligan_used = true where id = pl.id;
+  return jsonb_build_object('gained', gained, 'hand', h);
 end $$;
 
 -- Freeze can be broken early by tapping: 6 taps thaw the player.
@@ -590,7 +806,11 @@ begin
   if not found then return null; end if;
   select * into pl from players where quiz_id = q.quiz_id and user_id = auth.uid();
   if not found then return null; end if;
-  select jsonb_build_object('kind', e.kind, 'blocked', e.blocked, 'target', t.name) into played
+  select jsonb_build_object(
+      'kind', e.kind,
+      'blocked', e.blocked,
+      'target', case when e.source_player_id = e.target_player_id then null else t.name end
+    ) into played
     from card_effects e join players t on t.id = e.target_player_id
     where e.question_id = p_question and e.source_player_id = pl.id;
   select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'kind', e.kind, 'status', e.status, 'blocked', e.blocked,
@@ -619,33 +839,174 @@ begin
          else '{}'::jsonb end;
 end $$;
 
+-- A player's full recap, available only once the quiz has finished.
+create or replace function public.get_my_summary(p_quiz uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare qz quizzes; pl players; res jsonb;
+begin
+  select * into qz from quizzes where id = p_quiz;
+  if not found or qz.status <> 'finished' then return null; end if;
+  select * into pl from players where quiz_id = p_quiz and user_id = auth.uid();
+  if not found then return null; end if;
+  select coalesce(jsonb_agg(item order by idx), '[]'::jsonb) into res from (
+    select q.idx,
+      jsonb_build_object(
+        'idx', q.idx, 'prompt', q.prompt, 'type', q.type,
+        'answered', a.id is not null, 'skipped', coalesce(a.skipped, false),
+        'is_correct', coalesce(a.is_correct, false), 'points', coalesce(a.points, 0) + coalesce(a.bonus, 0),
+        'elapsed_ms', a.elapsed_ms,
+        'mine', case
+          when a.id is null or a.skipped then null
+          when q.type in ('single', 'multiple', 'true_false') then (
+            select coalesce(jsonb_agg(coalesce(nullif(o ->> 'text', ''), '(image)')), '[]'::jsonb)
+            from jsonb_array_elements(q.options) o where (a.answer -> 'selected') @> to_jsonb(o ->> 'id'))
+          when q.type = 'text' then to_jsonb(a.answer ->> 'text')
+          when q.type = 'number' then to_jsonb(a.answer ->> 'number')
+          when q.type = 'ordering' then (
+            select coalesce(jsonb_agg(coalesce(nullif(o ->> 'text', ''), '(item)') order by u.ord), '[]'::jsonb)
+            from jsonb_array_elements_text(coalesce(a.answer -> 'order', '[]'::jsonb)) with ordinality as u(oid, ord)
+            left join jsonb_array_elements(q.options) o on o ->> 'id' = u.oid)
+          when q.type = 'matching' then (
+            select coalesce(jsonb_agg(
+              coalesce(nullif(o ->> 'text', ''), '(item)') || ' → ' ||
+              coalesce(nullif((select r ->> 'text' from jsonb_array_elements(q.extra) r where r ->> 'id' = (a.answer -> 'pairs' ->> (o ->> 'id'))), ''), '—')
+              order by u.ord), '[]'::jsonb)
+            from jsonb_array_elements(q.options) with ordinality as u(o, ord))
+          when q.type = 'pin' then to_jsonb('Pin placed'::text)
+          else null end,
+        'correct', case
+          when q.type in ('single', 'multiple', 'true_false') then (
+            select coalesce(jsonb_agg(coalesce(nullif(o ->> 'text', ''), '(image)')), '[]'::jsonb)
+            from jsonb_array_elements(q.options) o where (k.key -> 'correct') @> to_jsonb(o ->> 'id'))
+          when q.type = 'text' then k.key -> 'accepted'
+          when q.type = 'number' then to_jsonb(
+            (k.key ->> 'value') ||
+            case when coalesce((k.key ->> 'tolerance')::numeric, 0) > 0
+              then ' (±' || (k.key ->> 'tolerance') || ')' else '' end)
+          when q.type = 'ordering' then (
+            select coalesce(jsonb_agg(coalesce(nullif(o ->> 'text', ''), '(item)') order by u.ord), '[]'::jsonb)
+            from jsonb_array_elements_text(coalesce(k.key -> 'order', '[]'::jsonb)) with ordinality as u(oid, ord)
+            left join jsonb_array_elements(q.options) o on o ->> 'id' = u.oid)
+          when q.type = 'matching' then (
+            select coalesce(jsonb_agg(
+              coalesce(nullif(o ->> 'text', ''), '(item)') || ' → ' ||
+              coalesce(nullif((select r ->> 'text' from jsonb_array_elements(q.extra) r where r ->> 'id' = (k.key -> 'pairs' ->> (o ->> 'id'))), ''), '—')
+              order by u.ord), '[]'::jsonb)
+            from jsonb_array_elements(q.options) with ordinality as u(o, ord))
+          else null end
+      ) as item
+    from questions q
+    left join answers a on a.question_id = q.id and a.player_id = pl.id
+    left join question_keys k on k.question_id = q.id
+    where q.quiz_id = p_quiz
+  ) t;
+  return jsonb_build_object('score', pl.score, 'rows', res);
+end $$;
+
+-- End-of-game fun awards (Menace of Midgard, Most Wanted, Iron Wall, Lightning Reflexes).
+create or replace function public.get_quiz_awards(p_quiz uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  qz quizzes;
+  menace jsonb; wanted jsonb; iron_wall jsonb; fastest jsonb;
+begin
+  select * into qz from quizzes where id = p_quiz;
+  if not found or qz.status <> 'finished' then return null; end if;
+  if not (public.is_host(p_quiz) or public.is_player(p_quiz) or coalesce((qz.settings ->> 'allow_spectators')::boolean, true)) then
+    return null;
+  end if;
+
+  select jsonb_build_object('name', p.name, 'count', c) into menace from (
+    select e.source_player_id, count(*) as c from card_effects e
+    where e.quiz_id = p_quiz and e.source_player_id <> e.target_player_id
+    group by e.source_player_id order by c desc limit 1
+  ) t join players p on p.id = t.source_player_id;
+
+  select jsonb_build_object('name', p.name, 'count', c) into wanted from (
+    select e.target_player_id, count(*) as c from card_effects e
+    where e.quiz_id = p_quiz and e.source_player_id <> e.target_player_id
+    group by e.target_player_id order by c desc limit 1
+  ) t join players p on p.id = t.target_player_id;
+
+  select jsonb_build_object('name', p.name, 'count', c) into iron_wall from (
+    select e.target_player_id, count(*) as c from card_effects e
+    where e.quiz_id = p_quiz and e.source_player_id <> e.target_player_id and e.blocked
+    group by e.target_player_id order by c desc limit 1
+  ) t join players p on p.id = t.target_player_id;
+
+  select jsonb_build_object('name', p.name, 'avg_s', round((avg_ms / 1000.0)::numeric, 1)) into fastest from (
+    select a.player_id, avg(a.elapsed_ms) as avg_ms from answers a
+    where a.quiz_id = p_quiz and a.is_correct and not a.skipped
+    group by a.player_id order by avg_ms asc limit 1
+  ) t join players p on p.id = t.player_id;
+
+  return jsonb_build_object('menace', menace, 'wanted', wanted, 'iron_wall', iron_wall, 'fastest', fastest);
+end $$;
+
 -- Correct answer is only revealed to players during the reveal phase.
 create or replace function public.get_reveal(p_quiz uuid) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare qz quizzes; k jsonb;
+declare
+  qz quizzes; q questions; k jsonb;
+  p_cnt int; dmg numeric; hp int; mvp_name text;
 begin
   select * into qz from quizzes where id = p_quiz;
   if not found then return null; end if;
   if not (public.is_host(p_quiz) or (public.is_player(p_quiz) and qz.status = 'live' and qz.phase = 'reveal')) then
     return null;
   end if;
-  select qk.key into k from questions q join question_keys qk on qk.question_id = q.id
-    where q.quiz_id = p_quiz and q.idx = qz.current_index;
+  select * into q from questions where quiz_id = p_quiz and idx = qz.current_index;
+  if not found then return null; end if;
+  select qk.key into k from question_keys qk where qk.question_id = q.id;
+  if q.is_mvp and qz.phase = 'reveal' and k is not null then
+    select count(*) into p_cnt from players where quiz_id = p_quiz;
+    hp := greatest(1, ceil(p_cnt * 0.5)::int);
+    select coalesce(sum(case when is_correct then 1.0 when not skipped and points > 0 then 0.5 else 0 end), 0) into dmg
+      from answers where question_id = q.id;
+    if dmg >= hp then
+      select p.name into mvp_name
+        from answers a join players p on p.id = a.player_id
+        where a.question_id = q.id and a.is_correct
+        order by a.elapsed_ms asc, a.created_at asc limit 1;
+    end if;
+    k := k || jsonb_build_object('mvp', jsonb_build_object(
+      'defeated', dmg >= hp, 'damage', dmg, 'hp', hp, 'winner', mvp_name, 'bonus', 300
+    ));
+  end if;
   return k;
 end $$;
 
 -- Read-only big-screen feed. Contains no answer key until the reveal phase.
 create or replace function public.get_spectator_state(p_code text) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare qz quizzes; q questions; k jsonb; answered int := 0;
+declare
+  qz quizzes; q questions; k jsonb; answered int := 0;
+  p_cnt int := 0; dmg numeric := 0; hp int := 1; mvp_name text;
 begin
   select * into qz from quizzes where join_code = upper(trim(p_code));
   if not found or not coalesce((qz.settings ->> 'allow_spectators')::boolean, true) then return null; end if;
+  select count(*) into p_cnt from players where quiz_id = qz.id;
   if qz.status = 'live' then
     select * into q from questions where quiz_id = qz.id and idx = qz.current_index;
     if q.id is not null then
       select count(*) into answered from answers where question_id = q.id;
-      if qz.phase = 'reveal' then select key into k from question_keys where question_id = q.id; end if;
+      if qz.phase = 'reveal' then
+        select key into k from question_keys where question_id = q.id;
+        if q.is_mvp and k is not null then
+          hp := greatest(1, ceil(p_cnt * 0.5)::int);
+          select coalesce(sum(case when is_correct then 1.0 when not skipped and points > 0 then 0.5 else 0 end), 0) into dmg
+            from answers where question_id = q.id;
+          if dmg >= hp then
+            select p.name into mvp_name
+              from answers a join players p on p.id = a.player_id
+              where a.question_id = q.id and a.is_correct
+              order by a.elapsed_ms asc, a.created_at asc limit 1;
+          end if;
+          k := k || jsonb_build_object('mvp', jsonb_build_object(
+            'defeated', dmg >= hp, 'damage', dmg, 'hp', hp, 'winner', mvp_name, 'bonus', 300
+          ));
+        end if;
+      end if;
     end if;
   end if;
   return jsonb_build_object(
@@ -655,21 +1016,27 @@ begin
       'question_started_at', qz.question_started_at, 'paused_at', qz.paused_at,
       'join_code', qz.join_code, 'settings', qz.settings),
     'players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'score', score,
-      'team', team, 'streak', streak, 'joined_at', joined_at)) from players where quiz_id = qz.id), '[]'::jsonb),
-    'plays', case when qz.status = 'live' then coalesce((
-      select jsonb_agg(jsonb_build_object('id', e.id, 'kind', e.kind, 'blocked', e.blocked,
-        'from', s.name, 'target', t.name, 'self', e.source_player_id = e.target_player_id,
-        'at', e.created_at) order by e.created_at)
-      from card_effects e join players s on s.id = e.source_player_id join players t on t.id = e.target_player_id
-      where e.quiz_id = qz.id and e.created_at > now() - interval '8 seconds'), '[]'::jsonb) else '[]'::jsonb end,
+      'team', team, 'streak', streak, 'job_class', job_class, 'joined_at', joined_at)) from players where quiz_id = qz.id), '[]'::jsonb),
+    'plays', case when qz.status = 'live' and q.id is not null then coalesce((
+      select jsonb_agg(row_obj order by created_at) from (
+        select e.created_at, jsonb_build_object('id', e.id, 'kind', e.kind, 'blocked', e.blocked,
+          'from', s.name, 'target', t.name, 'self', e.source_player_id = e.target_player_id,
+          'at', e.created_at) as row_obj
+        from card_effects e join players s on s.id = e.source_player_id join players t on t.id = e.target_player_id
+        where e.question_id = q.id
+        order by e.created_at desc limit 8
+      ) sub), '[]'::jsonb) else '[]'::jsonb end,
     'question', case when q.id is null then null else to_jsonb(q) end,
     'key', k,
-    'answered', answered);
+    'answered', answered,
+    'awards', case when qz.status = 'finished' then public.get_quiz_awards(qz.id) else null end);
 end $$;
 
 create or replace function public.host_advance(p_quiz uuid, p_action text) returns void
 language plpgsql security definer set search_path = public as $$
-declare qz quizzes; q questions; n int;
+declare
+  qz quizzes; q questions; n int; pause_dur interval; cur_qid uuid;
+  p_cnt int; a_cnt int; dmg numeric; boss_hp int; mvp_pid uuid;
 begin
   if not public.is_host(p_quiz) then raise exception 'forbidden'; end if;
   select * into qz from quizzes where id = p_quiz;
@@ -689,23 +1056,61 @@ begin
   elsif p_action = 'pause' then
     update quizzes set paused_at = now() where id = p_quiz and status = 'live' and paused_at is null;
   elsif p_action = 'resume' then
-    update quizzes set question_started_at = question_started_at + (now() - paused_at), paused_at = null
-      where id = p_quiz and status = 'live' and paused_at is not null;
+    if qz.status = 'live' and qz.paused_at is not null then
+      pause_dur := now() - qz.paused_at;
+      update quizzes set question_started_at = question_started_at + pause_dur, paused_at = null
+        where id = p_quiz;
+      select id into cur_qid from questions where quiz_id = p_quiz and idx = qz.current_index;
+      if cur_qid is not null then
+        -- Extend timed card effects and shift poison's start so pausing never wastes or worsens effects.
+        update card_effects
+          set expires_at = case when expires_at is not null and expires_at > qz.paused_at then expires_at + pause_dur else expires_at end,
+              created_at = case when status = 'poison' then created_at + pause_dur else created_at end
+          where question_id = cur_qid and not blocked;
+      end if;
+    end if;
   elsif p_action = 'reveal' then
     if qz.status = 'live' and qz.phase = 'question' then
       if qz.paused_at is not null then raise exception 'paused'; end if;
       select * into q from questions where quiz_id = p_quiz and idx = qz.current_index;
-      if extract(epoch from (now() - qz.question_started_at)) < q.time_limit + 1 then
+      select count(*) into p_cnt from players where quiz_id = p_quiz;
+      select count(*) into a_cnt from answers where question_id = q.id;
+      -- Allow early reveal once every player has submitted an answer.
+      if extract(epoch from (now() - qz.question_started_at)) < q.time_limit + 1
+         and not (p_cnt > 0 and a_cnt >= p_cnt) then
         raise exception 'too_early';
       end if;
       -- The phase flip doubles as a lock so concurrent reveals can't score twice.
       update quizzes set phase = 'reveal' where id = p_quiz and phase = 'question';
       if found then
-        -- Streak bonus: +10% of the question's points per previous correct answer in a row (max +50%).
+        -- Streak bonus: +10% of base points per previous correct answer in a row (max +50%, additive with cards).
+        -- Knight perk: extra +10% of base points when at 3+ streak.
         if coalesce((qz.settings ->> 'streaks')::boolean, true) then
-          update answers a set bonus = round(a.points * 0.1 * least(pl.streak, 5))
+          update answers a set bonus = round(
+            coalesce(nullif(a.base_points, 0), a.points) *
+            (0.1 * least(pl.streak, 5) + case when pl.job_class = 'knight' and pl.streak >= 3 then 0.1 else 0 end)
+          )
             from players pl
             where a.player_id = pl.id and a.question_id = q.id and a.is_correct;
+        elsif coalesce((qz.settings ->> 'classes')::boolean, false) then
+          update answers a set bonus = round(coalesce(nullif(a.base_points, 0), a.points) * 0.1)
+            from players pl
+            where a.player_id = pl.id and a.question_id = q.id and a.is_correct
+              and pl.job_class = 'knight' and pl.streak >= 3;
+        end if;
+        -- MVP Boss Round: if room deals enough damage (50%+), fastest correct gets +300 MVP bonus and everyone draws 1 card.
+        if q.is_mvp then
+          boss_hp := greatest(1, ceil(p_cnt * 0.5)::int);
+          select coalesce(sum(case when is_correct then 1.0 when not skipped and points > 0 then 0.5 else 0 end), 0) into dmg
+            from answers where question_id = q.id;
+          if dmg >= boss_hp then
+            select player_id into mvp_pid from answers
+              where question_id = q.id and is_correct
+              order by elapsed_ms asc, created_at asc limit 1;
+            if mvp_pid is not null then
+              update answers set bonus = bonus + 300 where question_id = q.id and player_id = mvp_pid;
+            end if;
+          end if;
         end if;
         update players pl set
           score = score + coalesce((select sum(a.points + a.bonus) from answers a
@@ -713,10 +1118,13 @@ begin
           streak = case
             when exists (select 1 from answers a where a.player_id = pl.id and a.question_id = q.id and a.is_correct)
               then pl.streak + 1
-            when exists (select 1 from answers a where a.player_id = pl.id and a.question_id = q.id and a.skipped)
+            when exists (select 1 from answers a where a.player_id = pl.id and a.question_id = q.id and (a.skipped or a.points > 0))
               then pl.streak
             else 0 end
           where pl.quiz_id = p_quiz;
+        if q.is_mvp and dmg >= boss_hp and coalesce((qz.settings ->> 'cards')::boolean, true) then
+          perform public.deal_hand(id, 1) from players where quiz_id = p_quiz;
+        end if;
         -- Every 3rd question everyone draws a card; the bottom half of the board draws two.
         if coalesce((qz.settings ->> 'cards')::boolean, true) and (qz.current_index + 1) % 3 = 0 then
           perform public.deal_hand(r.id, case when r.rk * 2 > r.total then 2 else 1 end)
@@ -735,36 +1143,119 @@ begin
       end if;
     end if;
   elsif p_action = 'finish' then
+    -- Discard unscored answers from an unrevealed question so summaries always match player scores.
+    if qz.status = 'live' and qz.phase = 'question' then
+      delete from answers where question_id in (
+        select id from questions where quiz_id = p_quiz and idx >= qz.current_index
+      );
+    end if;
     update quizzes set status = 'finished', paused_at = null where id = p_quiz;
   elsif p_action = 'reset' then
     delete from answers where quiz_id = p_quiz;
     delete from card_effects where quiz_id = p_quiz;
     update player_hands set cards = '{}'::jsonb where player_id in (select id from players where quiz_id = p_quiz);
+    update players set score = 0, streak = 0, violations = 0,
+      class_shield = (job_class = 'priest'), mulligan_used = false
+      where quiz_id = p_quiz;
     if coalesce((qz.settings ->> 'cards')::boolean, true) then
-      perform public.deal_hand(id, 3) from players where quiz_id = p_quiz;
+      perform public.deal_hand(id, case when job_class = 'wizard' then 4 else 3 end) from players where quiz_id = p_quiz;
     end if;
-    update players set score = 0, streak = 0 where quiz_id = p_quiz;
-    update quizzes set status = 'lobby', current_index = -1, phase = 'question', question_started_at = null,
+    select count(*) into n from questions where quiz_id = p_quiz;
+    update quizzes set status = 'lobby', question_count = n, current_index = -1, phase = 'question', question_started_at = null,
       paused_at = null where id = p_quiz;
   else
     raise exception 'unknown_action';
   end if;
 end $$;
 
+-- Atomic quiz save: updates/creates quiz, questions, and keys in a single transaction so partial failures never lose questions.
+create or replace function public.save_quiz(
+  p_quiz_id uuid,
+  p_title text,
+  p_description text,
+  p_settings jsonb,
+  p_questions jsonb
+) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  qz quizzes;
+  v_quiz_id uuid;
+  item jsonb;
+  q_id uuid;
+  v_idx int := 0;
+begin
+  if not public.is_allowed_host() then raise exception 'forbidden'; end if;
+  if trim(coalesce(p_title, '')) = '' then raise exception 'invalid_title'; end if;
+  if p_questions is null or jsonb_typeof(p_questions) <> 'array' or jsonb_array_length(p_questions) = 0 then
+    raise exception 'no_questions';
+  end if;
+
+  if p_quiz_id is not null then
+    select * into qz from quizzes where id = p_quiz_id and host_id = auth.uid() for update;
+    if not found then raise exception 'forbidden'; end if;
+    if qz.status in ('lobby', 'live') then raise exception 'quiz_locked'; end if;
+    if qz.status = 'finished' then
+      delete from players where quiz_id = p_quiz_id;
+      delete from bans where quiz_id = p_quiz_id;
+    end if;
+    update quizzes
+      set title = trim(p_title),
+          description = trim(coalesce(p_description, '')),
+          settings = coalesce(p_settings, '{}'::jsonb),
+          status = 'draft',
+          current_index = -1,
+          phase = 'question',
+          question_started_at = null,
+          paused_at = null,
+          question_count = jsonb_array_length(p_questions)
+      where id = p_quiz_id;
+    v_quiz_id := p_quiz_id;
+    delete from questions where quiz_id = v_quiz_id;
+  else
+    insert into quizzes (host_id, title, description, settings, question_count)
+      values (auth.uid(), trim(p_title), trim(coalesce(p_description, '')), coalesce(p_settings, '{}'::jsonb), jsonb_array_length(p_questions))
+      returning id into v_quiz_id;
+  end if;
+
+  for item in select value from jsonb_array_elements(p_questions) loop
+    q_id := case when p_quiz_id is null then gen_random_uuid() else coalesce(nullif(item ->> 'id', '')::uuid, gen_random_uuid()) end;
+    insert into questions (id, quiz_id, idx, type, prompt, image_url, options, extra, time_limit, points, is_mvp)
+      values (
+        q_id,
+        v_quiz_id,
+        v_idx,
+        item ->> 'type',
+        trim(coalesce(item ->> 'prompt', '')),
+        nullif(item ->> 'image_url', ''),
+        coalesce(item -> 'options', '[]'::jsonb),
+        coalesce(item -> 'extra', '[]'::jsonb),
+        (item ->> 'time_limit')::int,
+        (item ->> 'points')::int,
+        coalesce((item ->> 'is_mvp')::boolean, false)
+      );
+    insert into question_keys (question_id, key)
+      values (q_id, coalesce(item -> 'key', '{}'::jsonb));
+    v_idx := v_idx + 1;
+  end loop;
+
+  return v_quiz_id;
+end $$;
+
 revoke execute on function
-  public.join_quiz(text, text), public.rejoin_quiz(text, text, text), public.get_my_pin(uuid),
-  public.kick_player(uuid, uuid, boolean), public.submit_answer(uuid, jsonb), public.get_my_answer(uuid), public.get_reveal(uuid),
-  public.get_spectator_state(text), public.host_advance(uuid, text), public.get_quiz_public(text),
-  public.play_card(uuid, text, uuid), public.get_my_cards(uuid), public.thaw_freeze(uuid),
+  public.join_quiz(text, text, text), public.rejoin_quiz(text, text, text), public.get_my_pin(uuid),
+  public.kick_player(uuid, uuid, boolean), public.submit_answer(uuid, jsonb), public.get_my_answer(uuid), public.get_my_summary(uuid), public.get_quiz_awards(uuid), public.get_reveal(uuid),
+  public.get_spectator_state(text), public.host_advance(uuid, text), public.save_quiz(uuid, text, text, jsonb, jsonb), public.get_quiz_public(text),
+  public.play_card(uuid, text, uuid), public.mulligan_cards(uuid, text, text), public.get_my_cards(uuid), public.thaw_freeze(uuid),
   public.server_time() from public, anon;
 -- Internal helpers must not be callable by clients at all.
-revoke execute on function public.deal_hand(uuid, int), public.random_card(), public.add_card(jsonb, text)
+drop function if exists public.random_card();
+revoke execute on function public.deal_hand(uuid, int), public.random_card(uuid), public.add_card(jsonb, text)
   from public, anon, authenticated;
 grant execute on function
-  public.join_quiz(text, text), public.rejoin_quiz(text, text, text), public.get_my_pin(uuid),
-  public.kick_player(uuid, uuid, boolean), public.submit_answer(uuid, jsonb), public.get_my_answer(uuid), public.get_reveal(uuid),
-  public.get_spectator_state(text), public.host_advance(uuid, text), public.get_quiz_public(text),
-  public.play_card(uuid, text, uuid), public.get_my_cards(uuid), public.thaw_freeze(uuid),
+  public.join_quiz(text, text, text), public.rejoin_quiz(text, text, text), public.get_my_pin(uuid),
+  public.kick_player(uuid, uuid, boolean), public.submit_answer(uuid, jsonb), public.get_my_answer(uuid), public.get_my_summary(uuid), public.get_quiz_awards(uuid), public.get_reveal(uuid),
+  public.get_spectator_state(text), public.host_advance(uuid, text), public.save_quiz(uuid, text, text, jsonb, jsonb), public.get_quiz_public(text),
+  public.play_card(uuid, text, uuid), public.mulligan_cards(uuid, text, text), public.get_my_cards(uuid), public.thaw_freeze(uuid),
   public.server_time() to authenticated;
 
 -- ───────── Anti-cheat reporting ─────────
@@ -774,7 +1265,7 @@ begin
   if p_kind not in ('tab_hidden', 'window_blur', 'devtools', 'paste', 'shortcut') then return; end if;
   update players set violations = violations + 1
     where quiz_id = p_quiz and user_id = auth.uid()
-      and exists (select 1 from quizzes where id = p_quiz and status = 'live' and phase = 'question');
+      and exists (select 1 from quizzes where id = p_quiz and status = 'live' and phase = 'question' and paused_at is null);
 end $$;
 revoke execute on function public.report_violation(uuid, text) from public, anon;
 grant execute on function public.report_violation(uuid, text) to authenticated;
@@ -806,3 +1297,4 @@ create policy "hosts delete quiz images" on storage.objects for delete to authen
 drop function if exists public.use_powerup(uuid, text);
 drop function if exists public.get_my_powerups(uuid);
 drop table if exists public.powerup_uses;
+alter table public.players drop column if exists powerups;

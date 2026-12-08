@@ -1,11 +1,29 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { soundStore, sfx, TRACK_LIST } from '../lib/sound'
 
 export default function MuteButton({ className = '' }) {
   const s = useSyncExternalStore(soundStore.subscribe, soundStore.getSnapshot)
   const [open, setOpen] = useState(false)
+  const wrapRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
   return (
-    <div className={`audio-wrap ${className}`}>
+    <div ref={wrapRef} className={`audio-wrap ${className}`}>
       <button
         type="button"
         className="mute-btn"

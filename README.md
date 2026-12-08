@@ -1,6 +1,6 @@
-# Ragnarok Quiz
+# Nibelungen's Game
 
-A live, Norse-Ragnarok themed (pixel-art style) quiz game. React + React Router + Supabase (Auth, Postgres, Realtime, Storage).
+A live fantasy quiz game built with React + React Router + Supabase (Auth, Postgres, Realtime, Storage).
 
 ## Setup
 
@@ -26,9 +26,9 @@ Players: open `/`, enter the 6-character code, pick a name.
 - **Team mode**: players auto-balance into 2–6 teams; team score is the per-member average.
 - **Streak bonuses**: +10% of points per previous correct answer in a row (max +50%).
 - **Ragnarok cards** (quiz setting): each player is dealt 3 cards, and everyone draws 1 every 3 questions (the bottom half of the board draws 2). One card per question.
-  - Attack (pick any player who isn't a teammate): Metaller (silence 4s), Hatii Bebe (freeze 4s, 6 quick taps thaw it), Mutant Dragonoid (burns 2 choices 5s), Savage Baby (jumbles question 4s), Requiem (jumbles choices 4s), Familiar (blackout 3s), Plankton (blur 4s), Kraken (−30% pts), Boa (poison: points drain to −40% over 6s), Skeleton (−30% time and max 70% pts).
-  - Self (must be played before you answer): Atroce (+50% pts), Phreeoni (×2 pts), Ghostring (untargetable), Angeling (immune to every card effect this question and cleanses ones already on you), Osiris (skip the question, streak kept), Doppelganger (50/50, single-choice with 3+ options).
-  - Passive immunities, auto-consumed to block one attack from their family: Maarduk (Silence/Freeze/Burn), Giearth (Stun/Confusion/Darkness/Blur), Hard Explosion (Wound/Poison/Slow). Phreeoni is drawn about half as often as other self cards.
+  - Attack (pick any player who isn't a teammate): Metaller (silence 4s), Hatii (freeze 7s, 6 quick taps thaw it), Mutant Dragonoid (burns 2 choices 5s), Savage Baby (jumbles question 4s), Requiem (jumbles choices 4s), Familiar (blackout 3s), Plankton (blur 4s), Kraken (−35% pts), Boa (poison: points drain to −50% over 6s), Skeleton (−30% time, always leaving at least 4s).
+  - Self (must be played before you answer): Atroce (+50% pts), Phreeoni (rare, ×2 pts), Ghostring (untargetable +20% pts), Angeling (rare, immune to every card effect this question and cleanses ones already on you), Osiris (skip the question, streak kept), Doppelganger (50/50, single-choice with 3+ options).
+  - Passive immunities, auto-consumed to block one attack from their family: Marduk (Silence/Freeze/Burn), Giearth (Stun/Confusion/Darkness/Blur), Hard Explosion (Wound/Poison/Slow). Phreeoni is drawn about half as often as other self cards.
   - Card art: drop `public/cards/<id>.jpeg` (square, ~256px, pixel art works best) for any of `metaller hatii dragonoid savage requiem familiar plankton kraken boa skeleton atroce ghostring angeling phreeoni osiris doppel maarduk giearth hardexp`; missing files fall back to an emoji. Playing, being hit by, or blocking a card shows a full-screen cast animation. The host screen and the big-screen view show every card play to the room ("Alice cast Metaller on Bob!").
   - Locks, time, scoring and immunities are enforced server-side; blur, blackout and jumbling are display-only and can be switched off in quiz settings.
 - **Pause/resume**, and optional **auto-advance** after the reveal (set in quiz settings).

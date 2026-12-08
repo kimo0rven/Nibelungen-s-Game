@@ -7,8 +7,8 @@ const SHAPES = ['ᚠ', 'ᚦ', 'ᚱ', 'ᚲ', 'ᛉ', 'ᛏ']
 // Renders a question. `onSubmit` is null for the host's read-only view.
 // `answerKey` is only passed during the reveal phase.
 export default function QuestionBoard({ question: q, phase, answerKey, myAnswer, onSubmit, hidden = [], hot = [], lockMsg = null, jumble = {}, blur = false, children }) {
-  const [picked, setPicked] = useState([])
-  const [order, setOrder] = useState(() => q.options.map((o) => o.id))
+  const [picked, setPicked] = useState(null)
+  const [order, setOrder] = useState(() => (q.options ?? []).map((o) => o.id))
   const [pairs, setPairs] = useState({})
   const [pin, setPin] = useState(null)
   const [note, setNote] = useState(null)
@@ -19,27 +19,32 @@ export default function QuestionBoard({ question: q, phase, answerKey, myAnswer,
   }, [note])
   const [text, setText] = useState('')
   const revealed = phase === 'reveal'
-  const locked = revealed || Boolean(myAnswer) || !onSubmit || Boolean(lockMsg)
-  const chosen = myAnswer?.answer?.selected ?? picked
   const choice = ['single', 'multiple', 'true_false'].includes(q.type)
+  // Choice answers stay editable until the timer ends; other types lock once sent.
+  const locked = revealed || !onSubmit || Boolean(lockMsg) || (Boolean(myAnswer) && (!choice || Boolean(myAnswer.skipped)))
+  const chosen = picked ?? myAnswer?.answer?.selected ?? []
   const correctIds = answerKey?.correct ?? []
 
-  const submit = (answer) => {
+  const submit = async (answer) => {
     sfx.click()
-    onSubmit(answer)
+    return await onSubmit(answer)
   }
 
-  const pick = (id) => {
+  const pick = async (id) => {
     if (locked) return
-    if (hot.includes(id)) {
+    const removing = q.type === 'multiple' && chosen.includes(id)
+    if (hot.includes(id) && !removing) {
       sfx.wrong()
       return setNote("It's too hot to touch!")
     }
     sfx.select()
-    if (q.type === 'multiple') setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+    if (q.type === 'multiple') setPicked((p) => ((p ?? chosen).includes(id) ? (p ?? chosen).filter((x) => x !== id) : [...(p ?? chosen), id]))
     else {
+      if (chosen[0] === id) return
+      const prev = picked
       setPicked([id])
-      submit({ selected: [id] })
+      const ok = await submit({ selected: [id] })
+      if (ok === false) setPicked(prev)
     }
   }
 
@@ -86,13 +91,14 @@ export default function QuestionBoard({ question: q, phase, answerKey, myAnswer,
       )}
 
       {q.type === 'multiple' && onSubmit && !locked && (
-        <button className="btn big" disabled={!picked.length} onClick={() => submit({ selected: picked })}>
-          LOCK IN
+        <button className="btn big" disabled={!chosen.length} onClick={() => submit({ selected: chosen })}>
+          {myAnswer ? 'UPDATE ANSWER' : 'LOCK IN'}
         </button>
       )}
 
       {q.type === 'ordering' && (() => {
-        const shown = myAnswer?.answer?.order ?? (revealed ? answerKey?.order : null) ?? order
+        const shown = revealed ? (answerKey?.order ?? myAnswer?.answer?.order ?? order) : (myAnswer?.answer?.order ?? order)
+        const myOrder = myAnswer?.skipped ? null : myAnswer?.answer?.order
         const byId = Object.fromEntries(q.options.map((o) => [o.id, o]))
         const move = (i, d) => {
           sfx.select()
@@ -106,18 +112,21 @@ export default function QuestionBoard({ question: q, phase, answerKey, myAnswer,
           <>
             <p className="muted">{revealed ? 'Correct order' : 'Put these in the right order'}</p>
             <ol className="order-list">
-              {shown.map((id, i) => (
-                <li key={id} className="order-item pop-in">
-                  <span className="order-n">{i + 1}</span>
-                  <span className="order-text">{byId[id]?.text}</span>
-                  {!locked && (
-                    <span className="order-btns">
-                      <button type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">▲</button>
-                      <button type="button" disabled={i === shown.length - 1} onClick={() => move(i, 1)} aria-label="Move down">▼</button>
-                    </span>
-                  )}
-                </li>
-              ))}
+              {shown.map((id, i) => {
+                const matchCls = revealed && myOrder ? (myOrder[i] === id ? 'good' : 'bad') : ''
+                return (
+                  <li key={id} className={`order-item pop-in ${matchCls}`}>
+                    <span className="order-n">{i + 1}</span>
+                    <span className="order-text">{byId[id]?.text}</span>
+                    {!locked && (
+                      <span className="order-btns">
+                        <button type="button" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">▲</button>
+                        <button type="button" disabled={i === shown.length - 1} onClick={() => move(i, 1)} aria-label="Move down">▼</button>
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
             </ol>
             {onSubmit && !locked && (
               <button className="btn big" onClick={() => submit({ order })}>LOCK IN</button>
@@ -128,36 +137,44 @@ export default function QuestionBoard({ question: q, phase, answerKey, myAnswer,
 
       {q.type === 'matching' && (() => {
         const rights = q.extra ?? []
-        const shown = myAnswer?.answer?.pairs ?? (revealed ? answerKey?.pairs : null) ?? pairs
+        const shown = revealed ? (answerKey?.pairs ?? myAnswer?.answer?.pairs ?? pairs) : (myAnswer?.answer?.pairs ?? pairs)
+        const myPairs = myAnswer?.skipped ? null : myAnswer?.answer?.pairs
         const rText = Object.fromEntries(rights.map((r) => [r.id, r.text]))
         const done = q.options.every((o) => pairs[o.id])
         return (
           <>
             <p className="muted">{revealed ? 'Correct pairs' : 'Match each item'}</p>
             <ul className="match-list">
-              {q.options.map((o) => (
-                <li key={o.id} className="match-row pop-in">
-                  <span className="match-left">{o.text}</span>
-                  <span className="match-arrow">→</span>
-                  {locked ? (
-                    <span className="match-right">{rText[shown[o.id]] ?? '—'}</span>
-                  ) : (
-                    <select
-                      className="input"
-                      value={pairs[o.id] ?? ''}
-                      onChange={(e) => {
-                        sfx.select()
-                        setPairs((p) => ({ ...p, [o.id]: e.target.value }))
-                      }}
-                    >
-                      <option value="">Choose…</option>
-                      {rights.map((r) => (
-                        <option key={r.id} value={r.id}>{r.text}</option>
-                      ))}
-                    </select>
-                  )}
-                </li>
-              ))}
+              {q.options.map((o) => {
+                const wrongPick = revealed && myPairs && answerKey?.pairs && myPairs[o.id] !== answerKey.pairs[o.id]
+                const rightPick = revealed && myPairs && answerKey?.pairs && myPairs[o.id] === answerKey.pairs[o.id]
+                return (
+                  <li key={o.id} className={`match-row pop-in ${rightPick ? 'good' : wrongPick ? 'bad' : ''}`}>
+                    <span className="match-left">{o.text}</span>
+                    <span className="match-arrow">→</span>
+                    {locked ? (
+                      <span className="match-right">
+                        {rText[shown[o.id]] ?? '—'}
+                        {wrongPick && <small className="match-yours"> (you: {rText[myPairs[o.id]] ?? '—'})</small>}
+                      </span>
+                    ) : (
+                      <select
+                        className="input"
+                        value={pairs[o.id] ?? ''}
+                        onChange={(e) => {
+                          sfx.select()
+                          setPairs((p) => ({ ...p, [o.id]: e.target.value }))
+                        }}
+                      >
+                        <option value="">Choose…</option>
+                        {rights.map((r) => (
+                          <option key={r.id} value={r.id}>{r.text}</option>
+                        ))}
+                      </select>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
             {onSubmit && !locked && (
               <button className="btn big" disabled={!done} onClick={() => submit({ pairs })}>LOCK IN</button>
@@ -223,7 +240,7 @@ export default function QuestionBoard({ question: q, phase, answerKey, myAnswer,
         </form>
       )}
 
-      {(q.type === 'text' || q.type === 'number') && myAnswer && !revealed && (
+      {(q.type === 'text' || q.type === 'number') && myAnswer && !myAnswer.skipped && !revealed && (
         <p className="you-said">
           You answered: <b>{myAnswer.answer.text ?? myAnswer.answer.number}</b>
         </p>

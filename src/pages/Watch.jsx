@@ -7,6 +7,9 @@ import QuestionBoard from '../components/QuestionBoard'
 import Timer from '../components/Timer'
 import Podium from '../components/Podium'
 import CardCast from '../components/CardCast'
+import BattleLog from '../components/BattleLog'
+import MvpBanner from '../components/MvpBanner'
+import QuizAwards from '../components/QuizAwards'
 import MuteButton from '../components/MuteButton'
 import { sfx, startMusic, stopMusic } from '../lib/sound'
 
@@ -19,20 +22,40 @@ export default function Watch() {
   const [cast, setCast] = useState(null)
   const seen = useRef(new Set())
   const started = useRef(false)
+  const offsetSet = useRef(false)
 
   useEffect(() => {
     let alive = true
+    seen.current = new Set()
+    started.current = false
+    offsetSet.current = false
     const load = async () => {
+      const t0 = Date.now()
       const { data } = await supabase.rpc('get_spectator_state', { p_code: code })
       if (!alive) return
-      if (data) setOffset(new Date(data.server_now).getTime() - Date.now())
+      if (data) {
+        const nextOffset = new Date(data.server_now).getTime() - (t0 + Date.now()) / 2
+        // Only update offset on first sync or large drift so Timer doesn't restart every 1.5s poll.
+        setOffset((prev) => {
+          if (!offsetSet.current || Math.abs(nextOffset - prev) > 1500) {
+            offsetSet.current = true
+            return nextOffset
+          }
+          return prev
+        })
+      }
       setState(data ?? null)
     }
     let id
-    ensurePlayer().then(() => {
-      load()
-      id = setInterval(load, 1500)
-    })
+    ensurePlayer()
+      .then(() => {
+        if (!alive) return
+        load()
+        id = setInterval(load, 1500)
+      })
+      .catch(() => {
+        if (alive) setState(null)
+      })
     return () => {
       alive = false
       clearInterval(id)
@@ -59,12 +82,12 @@ export default function Watch() {
     const fresh = (plays ?? []).filter((p) => !seen.current.has(p.id))
     fresh.forEach((p) => seen.current.add(p.id))
     const latest = fresh.at(-1)
-    if (latest && started.current) {
-      setCast({ kind: latest.kind, mode: 'public', from: latest.from, target: latest.target, blocked: latest.blocked, self: latest.self })
+    if (latest && started.current && Date.now() + offset - new Date(latest.at).getTime() < 8000) {
+      setCast({ key: latest.id, kind: latest.kind, mode: 'public', from: latest.from, target: latest.target, blocked: latest.blocked, self: latest.self })
       sfx.reveal()
     }
     if (plays) started.current = true
-  }, [plays])
+  }, [plays, offset])
 
   if (state === undefined) return <div className="game-page center-page"><p className="blink">LOADING…</p></div>
   if (state === null)
@@ -77,6 +100,7 @@ export default function Watch() {
   const { quiz, players, question: q, key, answered } = state
   const teamCount = quiz.settings?.team_mode ? quiz.settings.team_count || 2 : 0
   const showStreaks = quiz.settings?.streaks !== false
+  const isFinale = Boolean(quiz.settings?.finale_double && quiz.question_count > 1 && quiz.current_index + 1 === quiz.question_count)
 
   return (
     <div className="game-page watch">
@@ -93,7 +117,7 @@ export default function Watch() {
             <div className="chips">
               {players.map((p) => <span key={p.id} className="chip pop-in">{p.name}</span>)}
             </div>
-            <p className="blink">{players.length} WARRIOR{players.length === 1 ? '' : 'S'} GATHERED</p>
+            <p className="blink">{players.length} ADVENTURER{players.length === 1 ? '' : 'S'} GATHERED</p>
           </div>
         </div>
       )}
@@ -102,32 +126,41 @@ export default function Watch() {
           <div className="stage-main">
             {q ? (
               <>
-                <div className="progress">Q {quiz.current_index + 1} / {quiz.question_count} · {answered}/{players.length} answered</div>
+                <div className="progress">
+                  Q {quiz.current_index + 1} / {quiz.question_count} · {answered}/{players.length} answered
+                  {q.is_mvp && <span className="mvp-pill">👑 MVP BOSS</span>}
+                  {isFinale && <span className="finale-badge">⚡ FINALE ×2 PTS</span>}
+                </div>
+                {q.is_mvp && <MvpBanner phase={phase} mvpResult={key?.mvp} playerCount={players.length} answeredCount={answered} />}
                 <Timer
-                  key={q.id}
+                  key={`timer-${q.id}`}
                   startedAt={quiz.question_started_at}
                   limit={q.time_limit}
                   offset={offset}
                   running={phase === 'question'}
                   pausedAt={quiz.paused_at}
                 />
-                <QuestionBoard key={q.id} question={q} phase={phase} answerKey={key} myAnswer={null} onSubmit={null} />
+                <QuestionBoard key={`board-${q.id}`} question={q} phase={phase} answerKey={key} myAnswer={null} onSubmit={null} />
                 {quiz.paused_at && <p className="pause-banner blink">⏸ PAUSED</p>}
               </>
             ) : (
               <p className="blink">LOADING…</p>
             )}
           </div>
-          <Leaderboard players={players} teamCount={teamCount} showStreaks={showStreaks} />
+          <div className="side-col">
+            <Leaderboard players={players} teamCount={teamCount} showStreaks={showStreaks} />
+            {quiz.settings?.cards !== false && <BattleLog entries={plays} />}
+          </div>
         </div>
       )}
       {status === 'finished' && (
         <div className="stage">
           <div className="stage-main">
-            <h2 className="logo small glitch">RAGNAROK ENDS</h2>
+            <h2 className="logo small glitch">ADVENTURE COMPLETE</h2>
             <Podium players={players} />
+            <QuizAwards initialAwards={state.awards} />
           </div>
-          <Leaderboard players={players} teamCount={teamCount} />
+          <Leaderboard players={players} teamCount={teamCount} showStreaks={showStreaks} />
         </div>
       )}
     </div>

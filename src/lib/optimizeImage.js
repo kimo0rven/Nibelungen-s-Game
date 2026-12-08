@@ -21,3 +21,24 @@ export async function optimizeImage(file, { maxSize = 1280, quality = 0.82 } = {
   if (!blob || (scale === 1 && blob.size >= file.size)) return file
   return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.webp', { type: 'image/webp' })
 }
+
+const STORAGE_MARKER = '/storage/v1/object/public/quiz-images/'
+
+export function extractStoragePath(url, userId) {
+  if (!url || !userId) return null
+  const idx = url.indexOf(STORAGE_MARKER)
+  if (idx === -1) return null
+  const path = decodeURIComponent(url.slice(idx + STORAGE_MARKER.length).split('?')[0])
+  return path.startsWith(`${userId}/`) ? path : null
+}
+
+export function collectImageUrls(questions) {
+  const urls = new Set()
+  for (const q of questions ?? []) {
+    if (q.image_url) urls.add(q.image_url)
+    for (const o of q.options ?? []) {
+      if (o.image_url) urls.add(o.image_url)
+    }
+  }
+  return urls
+}

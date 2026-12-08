@@ -8,15 +8,28 @@ export default function Dashboard() {
   const [stats, setStats] = useState({ players: 0, questions: 0 })
 
   useEffect(() => {
+    let cancelled = false
     ;(async () => {
-      const [{ data }, p, q] = await Promise.all([
-        supabase.from('quizzes').select('*').order('created_at', { ascending: false }),
-        supabase.from('players').select('*', { count: 'exact', head: true }),
-        supabase.from('questions').select('*', { count: 'exact', head: true }),
+      const { data } = await supabase.from('quizzes').select('*').order('created_at', { ascending: false })
+      if (cancelled) return
+      const list = data ?? []
+      const ids = list.map((qz) => qz.id)
+      if (!ids.length) {
+        setQuizzes(list)
+        setStats({ players: 0, questions: 0 })
+        return
+      }
+      const [p, q] = await Promise.all([
+        supabase.from('players').select('*', { count: 'exact', head: true }).in('quiz_id', ids),
+        supabase.from('questions').select('*', { count: 'exact', head: true }).in('quiz_id', ids),
       ])
-      setQuizzes(data ?? [])
+      if (cancelled) return
+      setQuizzes(list)
       setStats({ players: p.count ?? 0, questions: q.count ?? 0 })
     })()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (!quizzes) return <p className="muted">Loading…</p>

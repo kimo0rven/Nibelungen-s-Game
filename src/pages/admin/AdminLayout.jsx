@@ -21,7 +21,7 @@ export default function AdminLayout() {
     <div className="admin shell">
       <button className="burger" onClick={() => setOpen(!open)} aria-label="Toggle menu">☰</button>
       <aside className={`sidebar ${open ? 'open' : ''}`}>
-        <div className="brand">ᛟ RAGNAROK QUIZ</div>
+        <div className="brand">✦ NIBELUNGEN'S GAME</div>
         <nav onClick={() => setOpen(false)}>
           {LINKS.map((l) => (
             <NavLink key={l.to} to={l.to} end={l.end} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>

@@ -1,17 +1,19 @@
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router'
+import { lazy, Suspense } from 'react'
+import { createBrowserRouter, Outlet, RouterProvider, useLocation } from 'react-router'
 import { AuthProvider } from './context/AuthContext'
 import Home from './pages/Home'
 import Play from './pages/Play'
-import Watch from './pages/Watch'
-import Login from './pages/admin/Login'
-import AdminLayout from './pages/admin/AdminLayout'
-import Dashboard from './pages/admin/Dashboard'
-import QuizList from './pages/admin/QuizList'
-import QuizEditor from './pages/admin/QuizEditor'
-import CardLibrary from './pages/admin/CardLibrary'
-import HostGame from './pages/admin/HostGame'
 import ErrorBoundary from './components/ErrorBoundary'
 import Embers from './components/Embers'
+
+const Watch = lazy(() => import('./pages/Watch'))
+const Login = lazy(() => import('./pages/admin/Login'))
+const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'))
+const Dashboard = lazy(() => import('./pages/admin/Dashboard'))
+const QuizList = lazy(() => import('./pages/admin/QuizList'))
+const QuizEditor = lazy(() => import('./pages/admin/QuizEditor'))
+const CardLibrary = lazy(() => import('./pages/admin/CardLibrary'))
+const HostGame = lazy(() => import('./pages/admin/HostGame'))
 
 // Embers drift behind the player-facing and host-game screens only.
 function Ambient() {
@@ -20,29 +22,52 @@ function Ambient() {
   return game ? <Embers /> : null
 }
 
+function RouteFallback() {
+  return <div className="game-page center-page"><p className="blink">LOADING…</p></div>
+}
+
+function RootLayout() {
+  return (
+    <>
+      <Ambient />
+      <ErrorBoundary>
+        <Suspense fallback={<RouteFallback />}>
+          <Outlet />
+        </Suspense>
+      </ErrorBoundary>
+    </>
+  )
+}
+
+const router = createBrowserRouter([
+  {
+    element: <RootLayout />,
+    children: [
+      { path: '/', element: <Home /> },
+      { path: '/play/:code', element: <Play /> },
+      { path: '/watch/:code', element: <Watch /> },
+      { path: '/admin/login', element: <Login /> },
+      {
+        path: '/admin',
+        element: <AdminLayout />,
+        children: [
+          { index: true, element: <Dashboard /> },
+          { path: 'quizzes', element: <QuizList /> },
+          { path: 'quizzes/new', element: <QuizEditor key="new" /> },
+          { path: 'quizzes/:id/edit', element: <QuizEditor key="edit" /> },
+          { path: 'cards', element: <CardLibrary /> },
+          { path: 'quizzes/:id/host', element: <HostGame /> },
+        ],
+      },
+      { path: '*', element: <Home /> },
+    ],
+  },
+])
+
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <Ambient />
-        <ErrorBoundary>
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/play/:code" element={<Play />} />
-          <Route path="/watch/:code" element={<Watch />} />
-          <Route path="/admin/login" element={<Login />} />
-          <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<Dashboard />} />
-            <Route path="quizzes" element={<QuizList />} />
-            <Route path="quizzes/new" element={<QuizEditor />} />
-            <Route path="quizzes/:id/edit" element={<QuizEditor />} />
-            <Route path="cards" element={<CardLibrary />} />
-            <Route path="quizzes/:id/host" element={<HostGame />} />
-          </Route>
-          <Route path="*" element={<Home />} />
-        </Routes>
-        </ErrorBoundary>
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </AuthProvider>
   )
 }

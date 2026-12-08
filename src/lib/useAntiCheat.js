@@ -8,16 +8,25 @@ const isField = (el) => el instanceof HTMLInputElement || el instanceof HTMLText
 export function useAntiCheat(quizId, active) {
   const [warning, setWarning] = useState(null)
   const lastReport = useRef({})
+  const devtoolsOpen = useRef(false)
+  const baseDelta = useRef(null)
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      setWarning(null)
+      return
+    }
 
     const report = (kind, message) => {
       setWarning(message)
       const now = Date.now()
       if (now - (lastReport.current[kind] ?? 0) < 3000) return
       lastReport.current[kind] = now
-      supabase.rpc('report_violation', { p_quiz: quizId, p_kind: kind })
+      // Supabase RPC builders are lazy thenables: .then() is required to actually send the request.
+      supabase.rpc('report_violation', { p_quiz: quizId, p_kind: kind }).then(
+        () => {},
+        () => {},
+      )
     }
 
     const block = (e) => e.preventDefault()
@@ -45,19 +54,39 @@ export function useAntiCheat(quizId, active) {
         report('shortcut', 'Screenshots are discouraged during the quiz.')
       }
     }
+    let blurTimer = null
     const onVisibility = () => {
-      if (document.hidden) report('tab_hidden', 'You left the quiz tab. This was reported to the host.')
+      if (document.hidden) {
+        clearTimeout(blurTimer)
+        report('tab_hidden', 'You left the quiz tab. This was reported to the host.')
+      }
     }
     const onBlur = () => {
-      if (!document.hidden) report('window_blur', 'The quiz window lost focus. This was reported to the host.')
+      // Delay slightly so a tab switch doesn't report both window_blur and tab_hidden.
+      clearTimeout(blurTimer)
+      blurTimer = setTimeout(() => {
+        if (!document.hidden && !document.hasFocus()) {
+          report('window_blur', 'The quiz window lost focus. This was reported to the host.')
+        }
+      }, 150)
     }
 
-    // Docked DevTools shrink the viewport relative to the outer window.
-    let devtoolsOpen = false
+    // Measure relative growth from the initial window chrome/sidebar delta so split panes,
+    // sidebars, and embedded browser panes don't false-trigger DevTools warnings.
+    const isTouchDevice = window.matchMedia?.('(pointer: coarse)')?.matches || (navigator.maxTouchPoints > 0 && window.screen.width < 1024)
+    const getDelta = () => ({
+      w: Math.max(0, window.outerWidth - window.innerWidth),
+      h: Math.max(0, window.outerHeight - window.innerHeight),
+    })
+    if (!baseDelta.current) baseDelta.current = getDelta()
     const checkDevtools = () => {
-      const open = window.outerWidth - window.innerWidth > 200 || window.outerHeight - window.innerHeight > 260
-      if (open && !devtoolsOpen) report('devtools', 'Developer tools detected. This was reported to the host.')
-      devtoolsOpen = open
+      if (isTouchDevice) return
+      const d = getDelta()
+      if (d.w < baseDelta.current.w) baseDelta.current.w = d.w
+      if (d.h < baseDelta.current.h) baseDelta.current.h = d.h
+      const open = d.w - baseDelta.current.w > 160 || d.h - baseDelta.current.h > 180
+      if (open && !devtoolsOpen.current) report('devtools', 'Developer tools detected. This was reported to the host.')
+      devtoolsOpen.current = open
     }
     const timer = setInterval(checkDevtools, 2000)
 
@@ -72,6 +101,7 @@ export function useAntiCheat(quizId, active) {
     window.addEventListener('blur', onBlur)
 
     return () => {
+      clearTimeout(blurTimer)
       clearInterval(timer)
       document.removeEventListener('contextmenu', block)
       document.removeEventListener('dragstart', block)

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { teamOf } from '../lib/teams'
+import { sortPlayers, teamOf } from '../lib/teams'
+import { classOf, JOB_CLASSES, PODIUM_TITLES } from '../lib/classes'
 import { CARDS, STATUS } from '../lib/cards'
 import CardHand from '../components/CardHand'
 import CardCast from '../components/CardCast'
+import MvpBanner from '../components/MvpBanner'
+import QuizAwards from '../components/QuizAwards'
 import { friendlyError, supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useLiveQuiz } from '../lib/useLiveQuiz'
@@ -12,6 +15,7 @@ import Leaderboard from '../components/Leaderboard'
 import QuestionBoard from '../components/QuestionBoard'
 import Timer from '../components/Timer'
 import MuteButton from '../components/MuteButton'
+import MySummary from '../components/MySummary'
 import Podium from '../components/Podium'
 import { useAntiCheat } from '../lib/useAntiCheat'
 
@@ -26,6 +30,7 @@ export default function Play() {
   const [busy, setBusy] = useState(false)
   const [rejoin, setRejoin] = useState(false)
   const [pin, setPin] = useState('')
+  const [jobClass, setJobClass] = useState('knight')
 
   useEffect(() => {
     let cancelled = false
@@ -59,9 +64,21 @@ export default function Play() {
     e.preventDefault()
     setBusy(true)
     setError(null)
-    const { data, error: err } = rejoin
-      ? await supabase.rpc('rejoin_quiz', { p_code: code, p_name: name, p_pin: pin })
-      : await supabase.rpc('join_quiz', { p_code: code, p_name: name })
+    const call = () =>
+      rejoin
+        ? supabase.rpc('rejoin_quiz', { p_code: code, p_name: name, p_pin: pin })
+        : supabase.rpc('join_quiz', { p_code: code, p_name: name, p_class: info?.classes ? jobClass : null })
+    let { data, error: err } = await call()
+    // "permission denied" means the request went out without a player session; start a fresh one and retry once.
+    if (err && /permission denied/i.test(err.message)) {
+      try {
+        await supabase.auth.signOut({ scope: 'local' })
+        await ensurePlayer()
+        ;({ data, error: err } = await call())
+      } catch (e2) {
+        err = e2
+      }
+    }
     setBusy(false)
     if (err || data?.error) {
       sfx.wrong()
@@ -70,6 +87,11 @@ export default function Play() {
     sfx.join()
     setPlayer(data)
   }
+
+  const handleKicked = useCallback(() => {
+    setError('You were removed from the game.')
+    setPlayer(null)
+  }, [])
 
   if (!ready) return <div className="game-page center-page"><p className="blink">LOADING…</p></div>
 
@@ -114,6 +136,29 @@ export default function Play() {
               />
             </>
           )}
+          {!rejoin && info.classes && (
+            <div className="class-picker">
+              <div className="class-label">CHOOSE YOUR JOB CLASS</div>
+              <div className="class-grid">
+                {JOB_CLASSES.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`class-opt ${jobClass === c.id ? 'sel' : ''}`}
+                    style={{ '--cc': c.color }}
+                    onClick={() => {
+                      sfx.select()
+                      setJobClass(c.id)
+                    }}
+                  >
+                    <span className="class-ico">{c.icon}</span>
+                    <b>{c.name}</b>
+                    <small>{c.perk}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {error && <p className="error-text">{error}</p>}
           <button className="btn big" disabled={busy || !name.trim() || (rejoin && pin.length < 6)}>
             {busy ? '…' : rejoin ? 'REJOIN ▶' : 'ENTER ▶'}
@@ -125,11 +170,11 @@ export default function Play() {
       </div>
     )
 
-  return <PlayGame quizId={info.id} player={player} onKicked={() => { setError('You were removed from the game.'); setPlayer(null) }} />
+  return <PlayGame quizId={info.id} player={player} onKicked={handleKicked} />
 }
 
 function PlayGame({ quizId, player, onKicked }) {
-  const { quiz, players, questions, offset } = useLiveQuiz(quizId)
+  const { quiz, players, playersLoaded, questions, offset } = useLiveQuiz(quizId)
   const [answerRow, setMyAnswer] = useState(null)
   const [answerKey, setAnswerKey] = useState(null)
   const [expiredFor, setExpiredFor] = useState(null)
@@ -146,17 +191,17 @@ function PlayGame({ quizId, player, onKicked }) {
   const phase = quiz?.phase
   const status = quiz?.status
   const me = players.find((p) => p.id === player.id)
-  const { warning, dismiss } = useAntiCheat(quizId, status === 'live')
-  const myAnswer = answerRow?.question_id === qid ? answerRow : null
   const paused = Boolean(quiz?.paused_at)
+  const { warning, dismiss } = useAntiCheat(quizId, status === 'live' && phase === 'question' && !paused)
+  const myAnswer = answerRow?.question_id === qid ? answerRow : null
   const teamCount = quiz?.settings?.team_mode ? quiz.settings.team_count || 2 : 0
   const showStreaks = quiz?.settings?.streaks !== false
   const cardsOn = quiz?.settings?.cards !== false
   const visualsOn = quiz?.settings?.visual_effects !== false
 
   useEffect(() => {
-    if (players.length > 0 && !me) onKicked()
-  }, [players, me, onKicked])
+    if (playersLoaded && !me) onKicked()
+  }, [playersLoaded, me, onKicked])
 
   useEffect(() => {
     if (status === 'lobby' || status === 'live') startMusic()
@@ -222,7 +267,7 @@ function PlayGame({ quizId, player, onKicked }) {
         seenFx.current.add(e.id)
         // Only animate fresh effects, not ones replayed after a refresh.
         if (Date.now() + offset - new Date(e.since).getTime() < 5000) {
-          setCast({ kind: e.kind, mode: e.blocked ? 'blocked' : 'hit', from: e.from })
+          setCast({ key: e.id, kind: e.kind, mode: e.blocked ? 'blocked' : 'hit', from: e.from })
           if (e.blocked) sfx.reveal()
           else sfx.wrong()
         }
@@ -231,7 +276,7 @@ function PlayGame({ quizId, player, onKicked }) {
   }, [cards, offset])
 
   useEffect(() => {
-    if (phase !== 'reveal' || status !== 'live') return
+    if (phase !== 'reveal' || status !== 'live' || !qid) return
     let cancelled = false
     Promise.all([
       supabase.rpc('get_reveal', { p_quiz: quizId }),
@@ -241,7 +286,13 @@ function PlayGame({ quizId, player, onKicked }) {
       setAnswerKey(key.data)
       setMyAnswer(mine.data)
       sfx.reveal()
-      if (!mine.data?.skipped) setTimeout(() => (mine.data?.is_correct ? sfx.correct : sfx.wrong)(), 350)
+      if (!mine.data?.skipped) {
+        setTimeout(() => {
+          if (mine.data?.is_correct) sfx.correct()
+          else if ((mine.data?.points ?? 0) > 0) sfx.select()
+          else sfx.wrong()
+        }, 350)
+      }
     })
     return () => {
       cancelled = true
@@ -260,11 +311,12 @@ function PlayGame({ quizId, player, onKicked }) {
     const { data, error } = await supabase.rpc('play_card', { p_quiz: quizId, p_kind: kind, p_target: target ?? null })
     if (error) return setSubmitError(friendlyError(error))
     sfx.reveal()
-    setCast({ kind, mode: data.blocked ? 'blocked' : 'play', target: data.self ? null : data.target })
+    setCast({ key: `${Date.now()}-${Math.random()}`, kind, mode: data.blocked ? 'blocked' : 'play', target: data.self ? null : data.target })
     if (kind === 'osiris') {
       const { data: mine } = await supabase.rpc('get_my_answer', { p_question: qid })
       setMyAnswer(mine)
     }
+    if (kind === 'angeling') setExpiredFor(null)
     setCardNote(
       data.self
         ? `${CARDS[kind].name} activated!`
@@ -275,11 +327,24 @@ function PlayGame({ quizId, player, onKicked }) {
     loadCards()
   }
 
+  const mulligan = async (dropA, dropB) => {
+    setSubmitError(null)
+    const { data, error } = await supabase.rpc('mulligan_cards', { p_quiz: quizId, p_drop_a: dropA, p_drop_b: dropB })
+    if (error) return setSubmitError(friendlyError(error))
+    sfx.reveal()
+    setCardNote(`💰 Merchant Swap! Drew ${CARDS[data.gained]?.name ?? data.gained}!`)
+    loadCards()
+  }
+
   const submit = async (answer) => {
     setSubmitError(null)
     const { error } = await supabase.rpc('submit_answer', { p_quiz: quizId, p_answer: answer })
-    if (error) return setSubmitError(friendlyError(error))
+    if (error) {
+      setSubmitError(friendlyError(error))
+      return false
+    }
     setMyAnswer({ answer, question_id: qid })
+    return true
   }
 
   const showPin = async () => {
@@ -296,10 +361,19 @@ function PlayGame({ quizId, player, onKicked }) {
     </div>
   )
 
+  const myClass = classOf(me?.job_class ?? player.job_class)
   const header = (
     <header className="hud">
       <span className="hud-name">
-        ᚹ {player.name}
+        {myClass ? (
+          <span title={`${myClass.name}: ${myClass.perk}`} style={{ color: myClass.color }}>
+            {myClass.icon}{' '}
+          </span>
+        ) : (
+          '✦ '
+        )}
+        {player.name}
+        {me?.class_shield && <span title="Priest Kyrie Eleison shield active"> 🛡</span>}
         {teamCount > 0 && me?.team != null && (
           <span className="team-tag" style={{ color: teamOf(me.team).color }}> [{teamOf(me.team).name}]</span>
         )}
@@ -327,7 +401,7 @@ function PlayGame({ quizId, player, onKicked }) {
         <div className="center-page">
           <div className="pixel-box lobby pop-in">
             <h2>{quiz.title}</h2>
-            <p className="blink">THE HOST SUMMONS THE BATTLE…</p>
+            <p className="blink">THE HOST OPENS THE PORTAL…</p>
             <p>You're in as <b>{player.name}</b></p>
             <div className="chips">
               {players.map((p, i) => (
@@ -340,18 +414,24 @@ function PlayGame({ quizId, player, onKicked }) {
     )
 
   if (status === 'finished') {
-    const place = [...players].sort((a, b) => b.score - a.score).findIndex((p) => p.id === player.id) + 1
+    const place = sortPlayers(players).findIndex((p) => p.id === player.id) + 1
+    const chosenTitle = PODIUM_TITLES[place - 1]
     return (
       <div className="game-page">
         {header}
         <div className="stage">
           <div className="stage-main">
-            <h2 className="logo small glitch">RAGNAROK ENDS</h2>
+            <h2 className="logo small glitch">ADVENTURE COMPLETE</h2>
             <Podium players={players} />
-            <p className="center-text">You placed <b>#{place}</b> with {me?.score ?? 0} pts</p>
-            <Link className="btn" to="/">FIGHT AGAIN</Link>
+            <p className="center-text">
+              You placed <b>#{place}</b>
+              {chosenTitle ? <> · <b className="chosen-inline">{chosenTitle}</b></> : ''} with {me?.score ?? 0} pts
+            </p>
+            <QuizAwards quizId={quizId} />
+            <Link className="btn" to="/">NEW ADVENTURE</Link>
+            <MySummary quizId={quizId} />
           </div>
-          <Leaderboard players={players} meId={player.id} teamCount={teamCount} />
+          <Leaderboard players={players} meId={player.id} teamCount={teamCount} showStreaks={showStreaks} />
         </div>
       </div>
     )
@@ -365,7 +445,9 @@ function PlayGame({ quizId, player, onKicked }) {
   const lockFx = fxOf('silence') || fxOf('freeze')
   const lockMsg = lockFx ? `${STATUS[lockFx.status].icon} ${STATUS[lockFx.status].label} — you cannot answer!` : null
   const hot = fxOf('burn')?.data?.hot ?? []
-  const slowed = Boolean(fxOf('slow'))
+  const slowFx = fxOf('slow')
+  const slowLimit = slowFx?.data?.limit != null ? Number(slowFx.data.limit) : slowFx ? q?.time_limit * 0.7 : null
+  const isFinale = Boolean(quiz.settings?.finale_double && quiz.question_count > 1 && quiz.current_index + 1 === quiz.question_count)
   const jumble = visualsOn ? { prompt: Boolean(fxOf('stun')), options: Boolean(fxOf('confusion')) } : {}
   const blinded = visualsOn && Boolean(fxOf('darkness')) && phase === 'question' && !myAnswer
   const blurred = visualsOn && Boolean(fxOf('blur'))
@@ -379,18 +461,23 @@ function PlayGame({ quizId, player, onKicked }) {
         <div className="stage-main">
           {q ? (
             <>
-              <div className="progress">Q {quiz.current_index + 1} / {quiz.question_count}</div>
+              <div className="progress">
+                Q {quiz.current_index + 1} / {quiz.question_count}
+                {q.is_mvp && <span className="mvp-pill">👑 MVP BOSS</span>}
+                {isFinale && <span className="finale-badge">⚡ FINALE ×2 PTS</span>}
+              </div>
+              {q.is_mvp && <MvpBanner phase={phase} mvpResult={answerKey?.mvp} playerCount={players.length} />}
               <Timer
-                key={qid}
+                key={`timer-${qid}`}
                 startedAt={quiz.question_started_at}
-                limit={q.time_limit * (slowed ? 0.7 : 1)}
+                limit={slowLimit ?? q.time_limit}
                 offset={offset}
                 running={phase === 'question'}
                 pausedAt={quiz.paused_at}
                 onExpire={() => setExpiredFor(qid)}
               />
               <QuestionBoard
-                key={qid}
+                key={`board-${qid}`}
                 question={q}
                 phase={phase}
                 answerKey={answerKey}
@@ -424,29 +511,46 @@ function PlayGame({ quizId, player, onKicked }) {
                     hand={cards.hand}
                     played={cards.played}
                     disabled={phase !== 'question' || paused || expired}
+                    answered={Boolean(myAnswer)}
+                    optionCount={q.options?.length ?? 0}
                     visualsOn={visualsOn}
                     questionType={q.type}
                     players={players}
                     me={me}
                     teamMode={Boolean(quiz.settings?.team_mode)}
                     onPlay={playCard}
+                    onMulligan={mulligan}
                   />
                 )}
                 {cardNote && <p className="muted pop-in">{cardNote}</p>}
-                {phase === 'question' && myAnswer && <p className="blink">{myAnswer.skipped ? 'SKIPPED — WAITING…' : 'ANSWER LOCKED — WAITING…'}</p>}
+                {phase === 'question' && myAnswer && (
+                  <p className="blink">
+                    {myAnswer.skipped
+                      ? 'SKIPPED — WAITING…'
+                      : ['single', 'multiple', 'true_false'].includes(q.type)
+                        ? 'ANSWER SAVED — YOU CAN CHANGE IT UNTIL TIME’S UP'
+                        : 'ANSWER LOCKED — WAITING…'}
+                  </p>
+                )}
                 {phase === 'question' && !myAnswer && expired && <p className="error-text">TIME'S UP!</p>}
                 {submitError && <p className="error-text">{submitError}</p>}
-                {phase === 'reveal' && (
-                  <div className={`result pop-in ${myAnswer?.is_correct ? 'good' : 'bad'}`}>
-                    {myAnswer?.skipped
-                      ? '↷ SKIPPED'
-                      : myAnswer
-                        ? myAnswer.is_correct
-                          ? `✔ CORRECT! +${myAnswer.points}${myAnswer.bonus ? ` (+${myAnswer.bonus} streak)` : ''}`
-                          : '✘ WRONG'
-                        : '… NO ANSWER'}
-                  </div>
-                )}
+                {phase === 'reveal' && (() => {
+                  const partial = Boolean(myAnswer && !myAnswer.skipped && !myAnswer.is_correct && (myAnswer.points ?? 0) > 0)
+                  const cls = myAnswer?.is_correct ? 'good' : partial ? 'partial' : 'bad'
+                  return (
+                    <div className={`result pop-in ${cls}`}>
+                      {myAnswer?.skipped
+                        ? '↷ SKIPPED'
+                        : myAnswer
+                          ? myAnswer.is_correct
+                            ? `✔ CORRECT! +${myAnswer.points}${myAnswer.bonus ? ` (+${myAnswer.bonus} streak)` : ''}`
+                            : partial
+                              ? `◐ PARTIAL! +${myAnswer.points}`
+                              : '✘ WRONG'
+                          : '… NO ANSWER'}
+                    </div>
+                  )
+                })()}
               </QuestionBoard>
             </>
           ) : (

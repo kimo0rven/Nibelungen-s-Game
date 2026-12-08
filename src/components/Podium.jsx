@@ -1,16 +1,26 @@
+import { sortPlayers } from '../lib/teams'
+import { classOf, PODIUM_TITLES } from '../lib/classes'
+
 export default function Podium({ players }) {
-  const top = [...players].sort((a, b) => b.score - a.score).slice(0, 3)
-  const order = [top[1], top[0], top[2]] // 2nd, 1st, 3rd
-  const heights = [120, 170, 90]
+  const top = sortPlayers(players).slice(0, 3)
+  const order = [
+    { p: top[1], rank: 1, height: 120, medal: '🥈' },
+    { p: top[0], rank: 0, height: 170, medal: '🥇' },
+    { p: top[2], rank: 2, height: 90, medal: '🥉' },
+  ]
   return (
     <div className="podium">
-      {order.map((p, i) =>
+      {order.map(({ p, rank, height, medal }, i) =>
         p ? (
-          <div key={p.id} className="podium-col">
-            <div className="podium-name">{p.name}</div>
+          <div key={p.id} className={`podium-col rank-${rank + 1}`}>
+            <div className="podium-title">{PODIUM_TITLES[rank]}</div>
+            <div className="podium-name">
+              {classOf(p.job_class) && <span title={classOf(p.job_class).name}>{classOf(p.job_class).icon} </span>}
+              {p.name}
+            </div>
             <div className="podium-score">{p.score}</div>
-            <div className="podium-block" style={{ '--h': `${heights[i]}px`, animationDelay: `${i * 250}ms` }}>
-              {['🥈', '🥇', '🥉'][i]}
+            <div className="podium-block" style={{ '--h': `${height}px`, animationDelay: `${i * 250}ms` }}>
+              {medal}
             </div>
           </div>
         ) : (

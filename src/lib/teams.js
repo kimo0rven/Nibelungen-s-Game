@@ -1,13 +1,18 @@
 export const TEAMS = [
-  { name: 'Æsir', color: '#f2c14e' },
-  { name: 'Vanir', color: '#5fd38d' },
-  { name: 'Jötnar', color: '#6fc3ff' },
-  { name: 'Einherjar', color: '#ff7a45' },
-  { name: 'Valkyries', color: '#c58bff' },
-  { name: 'Berserkers', color: '#ff5470' },
+  { name: 'Prontera', color: '#f5c542' },
+  { name: 'Geffen', color: '#c58bff' },
+  { name: 'Payon', color: '#5fd38d' },
+  { name: 'Morocc', color: '#ff8a4c' },
+  { name: 'Juno', color: '#5ce1e6' },
+  { name: 'Rachel', color: '#ff6b8b' },
 ]
 
 export const teamOf = (i) => TEAMS[i] ?? TEAMS[0]
+
+// Consistent ranking across Leaderboard, Podium, Play, and CSV exports.
+export function sortPlayers(players) {
+  return [...players].sort((a, b) => b.score - a.score || String(a.joined_at ?? '').localeCompare(String(b.joined_at ?? '')))
+}
 
 // Team score = average per member, so uneven teams stay fair.
 export function teamStandings(players, count) {
