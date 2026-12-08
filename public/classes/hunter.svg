@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="#4d2c12"/>
+      <stop offset="100%" stop-color="#0b152a"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="18" fill="url(#bg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="14" fill="none" stroke="#ff9f43" stroke-width="3" opacity="0.85"/>
+  <!-- Target Reticle -->
+  <circle cx="64" cy="64" r="36" fill="none" stroke="#ff9f43" stroke-width="2" opacity="0.35"/>
+  <!-- Elven Bow -->
+  <path d="M36 22 C88 26 94 102 36 106" fill="none" stroke="#ff9f43" stroke-width="8" stroke-linecap="round"/>
+  <path d="M36 22 C88 26 94 102 36 106" fill="none" stroke="#ffe0b2" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Bowstring -->
+  <line x1="36" y1="24" x2="36" y2="104" stroke="#e2f1ff" stroke-width="2.5"/>
+  <!-- Double Strafe Twin Arrows -->
+  <g stroke="#0b152a" stroke-width="1.5">
+    <line x1="22" y1="56" x2="98" y2="56" stroke="#fff4d6" stroke-width="4" stroke-linecap="round"/>
+    <polygon points="106,56 90,48 93,56 90,64" fill="#ff9f43"/>
+    <polygon points="20,56 30,49 27,56 30,63" fill="#52d991"/>
+    <line x1="22" y1="72" x2="98" y2="72" stroke="#fff4d6" stroke-width="4" stroke-linecap="round"/>
+    <polygon points="106,72 90,64 93,72 90,80" fill="#ff9f43"/>
+    <polygon points="20,72 30,65 27,72 30,79" fill="#52d991"/>
+  </g>
+</svg>

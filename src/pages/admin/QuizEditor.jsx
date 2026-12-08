@@ -4,6 +4,8 @@ import { supabase, friendlyError } from '../../lib/supabase'
 import { useAuth } from '../../context/AuthContext'
 import { collectImageUrls, extractStoragePath, optimizeImage } from '../../lib/optimizeImage'
 import { buildSaveQuestions, dbQuestionsToEditor, downloadQuizJson, parseImportedQuiz, rid } from '../../lib/quizIO'
+import { ALL_CLASS_IDS, CLASSIC_CLASS_IDS, JOB_CLASSES, TRIVIA_CLASS_IDS } from '../../lib/classes'
+import ClassArt from '../../components/ClassArt'
 import QuestionBoard from '../../components/QuestionBoard'
 
 const TYPES = {
@@ -36,6 +38,8 @@ const DEFAULT_SETTINGS = {
   streaks: true,
   finale_double: false,
   classes: true,
+  enabled_classes: ALL_CLASS_IDS,
+  hide_card_classes: false,
   cards: true,
   visual_effects: true,
   allow_spectators: true,
@@ -121,6 +125,10 @@ export default function QuizEditor() {
   const [dirty, setDirty] = useState(false)
   const [previewQ, setPreviewQ] = useState(null)
   const [previewReveal, setPreviewReveal] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => new Set())
+  const [dragIdx, setDragIdx] = useState(null)
+  const [overIdx, setOverIdx] = useState(null)
+  const [bankOpen, setBankOpen] = useState(false)
   const initialUrlsRef = useRef(new Set())
   const uploadedUrlsRef = useRef(new Set())
   const allowLeaveRef = useRef(false)
@@ -202,6 +210,25 @@ export default function QuizEditor() {
       return c
     })
   }
+  const reorder = (from, to) => {
+    if (from == null || to == null || from === to) return
+    markDirty()
+    setQuestions((qs) => {
+      const c = [...qs]
+      const [moved] = c.splice(from, 1)
+      c.splice(to, 0, moved)
+      return c
+    })
+  }
+  const toggleCollapse = (qid) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(qid)) next.delete(qid)
+      else next.add(qid)
+      return next
+    })
+  const allCollapsed = questions.length > 0 && questions.every((q) => collapsed.has(q.id))
+  const toggleAllCollapsed = () => setCollapsed(allCollapsed ? new Set() : new Set(questions.map((q) => q.id)))
 
   const upload = async (original, compact) => {
     const file = await optimizeImage(original, { maxSize: compact ? 640 : 1280 })
@@ -279,11 +306,17 @@ export default function QuizEditor() {
         <div className="actions">
           <button type="button" className="abtn" onClick={exportJson}>⬇ Export JSON</button>
           {!locked && (
-            <label className="abtn">
-              ⬆ Import JSON
-              <input type="file" accept="application/json,.json" hidden onChange={importJson} />
-            </label>
+            <>
+              <label className="abtn">
+                ⬆ Import JSON
+                <input type="file" accept="application/json,.json" hidden onChange={importJson} />
+              </label>
+              <button type="button" className="abtn" onClick={() => setBankOpen(true)}>📚 Copy from quiz</button>
+            </>
           )}
+          <button type="button" className="abtn" onClick={toggleAllCollapsed}>
+            {allCollapsed ? '▾ Expand all' : '▸ Collapse all'}
+          </button>
           <button className="abtn primary" onClick={save} disabled={saving || locked}>
             {saving ? 'Saving…' : 'Save quiz'}
           </button>
@@ -315,8 +348,59 @@ export default function QuizEditor() {
           </label>
           <label className="check">
             <input type="checkbox" checked={settings.classes} onChange={(e) => { markDirty(); setSettings({ ...settings, classes: e.target.checked }) }} />
-            RO Job Classes (players pick Knight, Wizard, Priest, Assassin, or Merchant when joining)
+            RO Job Classes (8 classic classes with passive perks &amp; 1× Ultimates)
           </label>
+          {settings.classes && (() => {
+            const activeIds = Array.isArray(settings.enabled_classes) && settings.enabled_classes.length
+              ? settings.enabled_classes
+              : ALL_CLASS_IDS
+            const toggleClass = (cid) => {
+              const has = activeIds.includes(cid)
+              if (has && activeIds.length <= 1) return
+              const next = has ? activeIds.filter((x) => x !== cid) : [...activeIds, cid]
+              markDirty()
+              setSettings({ ...settings, enabled_classes: next })
+            }
+            return (
+              <div className="class-settings-box">
+                <div className="row wrap">
+                  <span className="muted" style={{ fontSize: 12 }}>Allowed Job Classes ({activeIds.length}/8):</span>
+                  <div className="actions">
+                    <button type="button" className="abtn small" onClick={() => { markDirty(); setSettings({ ...settings, enabled_classes: ALL_CLASS_IDS }) }}>All 8</button>
+                    <button type="button" className="abtn small" onClick={() => { markDirty(); setSettings({ ...settings, enabled_classes: CLASSIC_CLASS_IDS }) }}>Classic 5</button>
+                    <button type="button" className="abtn small" onClick={() => { markDirty(); setSettings({ ...settings, enabled_classes: TRIVIA_CLASS_IDS }) }}>Trivia Only</button>
+                  </div>
+                </div>
+                <div className="class-toggle-grid">
+                  {JOB_CLASSES.map((c) => {
+                    const on = activeIds.includes(c.id)
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`class-toggle-chip ${on ? 'on' : ''}`}
+                        style={{ '--cc': c.color }}
+                        onClick={() => toggleClass(c.id)}
+                      >
+                        <ClassArt id={c.id} className="chip-class-art" />
+                        <span>{c.name}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                {!settings.cards && (
+                  <label className="check" style={{ marginTop: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.hide_card_classes)}
+                      onChange={(e) => { markDirty(); setSettings({ ...settings, hide_card_classes: e.target.checked }) }}
+                    />
+                    Hide card-focused classes when Cards are OFF (leave unchecked to use their automatic Trivia fallback perks!)
+                  </label>
+                )}
+              </div>
+            )
+          })()}
           <label className="check">
             <input type="checkbox" checked={settings.cards} onChange={(e) => { markDirty(); setSettings({ ...settings, cards: e.target.checked }) }} />
             Ragnarok cards (players attack, buff and block each other)
@@ -363,6 +447,25 @@ export default function QuizEditor() {
             q={q}
             index={i}
             total={questions.length}
+            collapsed={collapsed.has(q.id)}
+            onToggleCollapse={() => toggleCollapse(q.id)}
+            dragging={dragIdx === i}
+            dragOver={overIdx === i && dragIdx !== null && dragIdx !== i}
+            onDragStart={() => setDragIdx(i)}
+            onDragOver={(e) => {
+              e.preventDefault()
+              if (overIdx !== i) setOverIdx(i)
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              reorder(dragIdx, i)
+              setDragIdx(null)
+              setOverIdx(null)
+            }}
+            onDragEnd={() => {
+              setDragIdx(null)
+              setOverIdx(null)
+            }}
             patch={(c) => patch(q.id, c)}
             move={(d) => move(i, d)}
             upload={upload}
@@ -396,6 +499,29 @@ export default function QuizEditor() {
           ))}
         </div>
       </fieldset>
+
+      {bankOpen && (
+        <QuestionBankModal
+          currentQuizId={id}
+          onClose={() => setBankOpen(false)}
+          onAdd={(picked) => {
+            markDirty()
+            setQuestions((qs) => [
+              ...qs,
+              ...picked.map((q) => {
+                const idMap = Object.fromEntries((q.options ?? []).map((o) => [o.id, q.type === 'true_false' ? o.id : rid()]))
+                return {
+                  ...q,
+                  id: crypto.randomUUID(),
+                  options: (q.options ?? []).map((o) => ({ ...o, id: idMap[o.id] ?? o.id })),
+                  correct: q.type === 'true_false' ? q.correct : (q.correct ?? []).map((c) => idMap[c] ?? c),
+                }
+              }),
+            ])
+            setBankOpen(false)
+          }}
+        />
+      )}
 
       {previewBuilt && (
         <div className="lib-overlay" onClick={() => setPreviewQ(null)}>
@@ -457,7 +583,26 @@ function ImageField({ value, onChange, upload, onError, compact }) {
   )
 }
 
-function QuestionCard({ q, index, total, patch, move, remove, duplicate, upload, onError, onPreview }) {
+function QuestionCard({
+  q,
+  index,
+  total,
+  collapsed,
+  onToggleCollapse,
+  dragging,
+  dragOver,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  patch,
+  move,
+  remove,
+  duplicate,
+  upload,
+  onError,
+  onPreview,
+}) {
   const choice = CHOICE.includes(q.type)
 
   const changeType = (type) => {
@@ -487,9 +632,34 @@ function QuestionCard({ q, index, total, patch, move, remove, duplicate, upload,
   }
 
   return (
-    <div className="card question-card">
-      <div className="row">
-        <b>Question {index + 1} {q.is_mvp && <span className="badge mvp-badge">👑 MVP Boss</span>}</b>
+    <div
+      className={`card question-card ${dragging ? 'dragging' : ''} ${dragOver ? 'drag-over' : ''}`}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+    >
+      <div className="row wrap">
+        <div className="q-head-left">
+          <span
+            className="drag-handle"
+            draggable
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+            title="Drag to reorder"
+            aria-label="Drag to reorder question"
+          >
+            ⋮⋮
+          </span>
+          <button type="button" className="abtn small" onClick={onToggleCollapse} aria-expanded={!collapsed}>
+            {collapsed ? '▸' : '▾'}
+          </button>
+          <b>Question {index + 1}</b>
+          {q.is_mvp && <span className="badge mvp-badge">👑 MVP</span>}
+          {collapsed && (
+            <span className="muted q-collapsed-summary">
+              {TYPES[q.type]} · {q.prompt.trim() || '(no question text yet)'} · {q.time_limit}s · {q.points} pts
+            </span>
+          )}
+        </div>
         <div className="actions">
           <button type="button" className="abtn small" onClick={onPreview}>Preview</button>
           <button type="button" className="abtn small" onClick={() => move(-1)} disabled={index === 0}>↑</button>
@@ -498,6 +668,9 @@ function QuestionCard({ q, index, total, patch, move, remove, duplicate, upload,
           <button type="button" className="abtn small danger" onClick={remove} disabled={total === 1}>Delete</button>
         </div>
       </div>
+
+      {!collapsed && (
+        <>
 
       <label className="check">
         <input type="checkbox" checked={Boolean(q.is_mvp)} onChange={(e) => patch({ is_mvp: e.target.checked })} />
@@ -641,6 +814,139 @@ function QuestionCard({ q, index, total, patch, move, remove, duplicate, upload,
           <label>Tolerance (±)<input type="number" step="any" min={0} value={q.tolerance} onChange={(e) => patch({ tolerance: e.target.value })} /></label>
         </div>
       )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function QuestionBankModal({ currentQuizId, onClose, onAdd }) {
+  const [quizzes, setQuizzes] = useState(null)
+  const [sourceId, setSourceId] = useState('')
+  const [sourceQs, setSourceQs] = useState([])
+  const [selected, setSelected] = useState(() => new Set())
+  const [loadingQs, setLoadingQs] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  useEffect(() => {
+    let cancelled = false
+    supabase
+      .from('quizzes')
+      .select('id, title, question_count')
+      .order('created_at', { ascending: false })
+      .then(({ data }) => {
+        if (cancelled) return
+        const list = (data ?? []).filter((x) => x.id !== currentQuizId)
+        setQuizzes(list)
+        if (list[0]) setSourceId(list[0].id)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [currentQuizId])
+
+  useEffect(() => {
+    if (!sourceId) {
+      setSourceQs([])
+      setSelected(new Set())
+      return
+    }
+    let cancelled = false
+    setLoadingQs(true)
+    supabase
+      .from('questions')
+      .select('*, question_keys(key)')
+      .eq('quiz_id', sourceId)
+      .order('idx')
+      .then(({ data }) => {
+        if (cancelled) return
+        setSourceQs(dbQuestionsToEditor(data))
+        setSelected(new Set())
+        setLoadingQs(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sourceId])
+
+  const toggle = (qid) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(qid)) next.delete(qid)
+      else next.add(qid)
+      return next
+    })
+
+  return (
+    <div className="lib-overlay" onClick={onClose}>
+      <div className="lib-modal bank-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <button className="lib-close" onClick={onClose} aria-label="Close">✕</button>
+        <h2>📚 Copy questions from another quiz</h2>
+        {!quizzes ? (
+          <p className="muted">Loading quizzes…</p>
+        ) : quizzes.length === 0 ? (
+          <p className="muted">You don’t have any other quizzes to copy from yet.</p>
+        ) : (
+          <>
+            <label>
+              Source quiz
+              <select value={sourceId} onChange={(e) => setSourceId(e.target.value)}>
+                {quizzes.map((qz) => (
+                  <option key={qz.id} value={qz.id}>
+                    {qz.title} ({qz.question_count} Qs)
+                  </option>
+                ))}
+              </select>
+            </label>
+            {loadingQs ? (
+              <p className="muted">Loading questions…</p>
+            ) : sourceQs.length === 0 ? (
+              <p className="muted">That quiz has no questions.</p>
+            ) : (
+              <>
+                <div className="row" style={{ marginTop: 10 }}>
+                  <span className="muted">{selected.size} of {sourceQs.length} selected</span>
+                  <button
+                    type="button"
+                    className="abtn small"
+                    onClick={() => setSelected(selected.size === sourceQs.length ? new Set() : new Set(sourceQs.map((q) => q.id)))}
+                  >
+                    {selected.size === sourceQs.length ? 'Clear all' : 'Select all'}
+                  </button>
+                </div>
+                <ul className="bank-list">
+                  {sourceQs.map((q, i) => (
+                    <li key={q.id}>
+                      <label className="check">
+                        <input type="checkbox" checked={selected.has(q.id)} onChange={() => toggle(q.id)} />
+                        <span>
+                          <b>Q{i + 1}.</b> {q.prompt || '(untitled)'} <small className="muted">({TYPES[q.type]})</small>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                <div className="actions" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+                  <button type="button" className="abtn" onClick={onClose}>Cancel</button>
+                  <button
+                    type="button"
+                    className="abtn primary"
+                    disabled={selected.size === 0}
+                    onClick={() => onAdd(sourceQs.filter((q) => selected.has(q.id)))}
+                  >
+                    Add selected ({selected.size})
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }

@@ -12,6 +12,8 @@ export default function QuizList() {
   const [quizzes, setQuizzes] = useState(null)
   const [error, setError] = useState(null)
   const [busyId, setBusyId] = useState(null)
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
   const alive = useRef(true)
 
   const load = async () => {
@@ -105,6 +107,24 @@ export default function QuizList() {
   }
 
   if (!quizzes) return <p className="muted">Loading…</p>
+  const term = query.trim().toLowerCase()
+  const filtered = quizzes.filter((q) => {
+    if (statusFilter !== 'all' && q.status !== statusFilter) return false
+    if (!term) return true
+    return (
+      q.title.toLowerCase().includes(term) ||
+      q.join_code.toLowerCase().includes(term) ||
+      (q.description ?? '').toLowerCase().includes(term)
+    )
+  })
+  const counts = {
+    all: quizzes.length,
+    draft: quizzes.filter((q) => q.status === 'draft').length,
+    lobby: quizzes.filter((q) => q.status === 'lobby').length,
+    live: quizzes.filter((q) => q.status === 'live').length,
+    finished: quizzes.filter((q) => q.status === 'finished').length,
+  }
+
   return (
     <>
       <div className="row wrap">
@@ -118,8 +138,32 @@ export default function QuizList() {
         </div>
       </div>
       {error && <p className="error-text">{error}</p>}
+      {quizzes.length > 0 && (
+        <div className="filter-bar">
+          <input
+            type="search"
+            className="filter-search"
+            placeholder="Search by title, code, or description…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="filter-pills">
+            {['all', 'draft', 'lobby', 'live', 'finished'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                className={`abtn small ${statusFilter === st ? 'primary' : ''}`}
+                onClick={() => setStatusFilter(st)}
+              >
+                {st[0].toUpperCase() + st.slice(1)} ({counts[st]})
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {quizzes.length === 0 && <p className="muted">Nothing here yet.</p>}
-      {quizzes.map((q) => (
+      {quizzes.length > 0 && filtered.length === 0 && <p className="muted">No quizzes match your filter.</p>}
+      {filtered.map((q) => (
         <div className="card row wrap" key={q.id}>
           <div>
             <b>{q.title}</b> <StatusBadge status={q.status} />

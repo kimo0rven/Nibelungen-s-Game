@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -426,11 +427,14 @@ test('Partial credit scoring (multiple, ordering, matching), anti-cheese, and pa
       answers,
       quiz: { status: 'finished', phase: 'reveal', current_index: 2 },
       onClose: () => {},
+      onOverride: () => {},
     }),
   )
   assert.ok(reportHtml.includes('report-row partial'))
   assert.ok(reportHtml.includes('◐'))
   assert.ok(reportHtml.includes('+450'))
+  assert.ok(reportHtml.includes('Mark right'))
+  assert.ok(reportHtml.includes('Mark wrong'))
 
   const summaryHtml = renderToStaticMarkup(
     React.createElement(QuizSummary, { players: [player], questions, answers }),
@@ -454,10 +458,27 @@ test('schema.sql defines atomic save_quiz, FOR UPDATE shield lock, pause-shifted
   assert.ok(sql.includes("if fx.status = 'wound' then mult := mult * 0.65;"), 'Kraken should be -35%')
   assert.ok(sql.includes("elsif fx.status = 'ghost' then mult := mult * 1.2;"), 'Ghostring should grant +20%')
   assert.ok(sql.includes('finale_double'), 'Should support Ragnarok Finale x2')
-  assert.ok(sql.includes('greatest(elapsed - 2, 0)'), 'Should apply 2-second reading grace period')
+  assert.ok(sql.includes('greatest(elapsed - grace, 0)'), 'Should apply 2-second (4s Bard) reading grace period')
   assert.ok(sql.includes('base_points'), 'Should store base_points for additive streaks')
   assert.ok(sql.includes('create or replace function public.mulligan_cards('))
   assert.ok(sql.includes('create or replace function public.get_quiz_awards('))
+  assert.ok(sql.includes('create or replace function public.override_answer('))
+  assert.ok(sql.includes('create or replace function public.broadcast_announcement('))
+  assert.ok(sql.includes('create or replace function public.unban_player('))
+  assert.ok(sql.includes('create or replace function public.set_player_team('))
+  assert.ok(sql.includes('create or replace function public.archive_match('))
+  assert.ok(sql.includes('create table if not exists public.match_history'))
+  assert.ok(sql.includes('add column if not exists announcement'))
+  for (const cardId of ['gtb', 'dracula', 'maya', 'bloodyknight', 'timekeeper', 'yoyo', 'taogunka']) {
+    assert.ok(sql.includes(`'${cardId}'`), `schema.sql should define card "${cardId}"`)
+  }
+  assert.ok(sql.includes("when 'gtb' then st := 'snatch';"))
+  assert.ok(sql.includes("when 'dracula' then st := 'siphon';"))
+  assert.ok(sql.includes("when 'maya' then st := 'reflect';"))
+  assert.ok(sql.includes("when 'bloodyknight' then st := 'gamble';"))
+  assert.ok(sql.includes("when 'timekeeper' then st := 'endure';"))
+  assert.ok(sql.includes("when 'yoyo' then st := 'dodge';"))
+  assert.ok(sql.includes('target_empty_hand'))
   assert.ok(sql.includes('add column if not exists is_mvp'))
   assert.ok(sql.includes('add column if not exists job_class'))
   assert.ok(sql.includes('add column if not exists class_shield'))
@@ -740,7 +761,7 @@ test('Chosen Podium titles, RO Job Classes, MVP Banner, Battle Log, Quiz Awards,
   const { default: CardHand } = await mod('/src/components/CardHand.jsx')
   const { buildSaveQuestions, parseImportedQuiz } = await mod('/src/lib/quizIO.js')
 
-  assert.equal(JOB_CLASSES.length, 5)
+  assert.equal(JOB_CLASSES.length, 8)
   assert.deepEqual(PODIUM_TITLES, ['Crown of the Chosen', 'Proof of the Chosen', 'Edge of the Chosen'])
 
   const podiumHtml = renderToStaticMarkup(
@@ -837,4 +858,209 @@ test('Chosen Podium titles, RO Job Classes, MVP Banner, Battle Log, Quiz Awards,
   const saved = buildSaveQuestions(imported.questions)
   assert.equal(saved[0].is_mvp, true)
   assert.equal(saved[0].key.correct.length, 1)
+})
+
+test('7 new cards metadata, Maya reflection in BattleLog/CardCast, and target_empty_hand error', async () => {
+  const { CARDS, STATUS } = await mod('/src/lib/cards.js')
+  const { friendlyError } = await mod('/src/lib/supabase.js')
+  const { default: BattleLog } = await mod('/src/components/BattleLog.jsx')
+  const { default: CardCast } = await mod('/src/components/CardCast.jsx')
+
+  assert.equal(CARDS.gtb.name, 'Golden Thief Bug')
+  assert.equal(CARDS.dracula.name, 'Dracula')
+  assert.equal(CARDS.maya.name, 'Maya')
+  assert.equal(CARDS.bloodyknight.name, 'Revived Bloody Knight')
+  assert.equal(CARDS.timekeeper.name, 'Time Keeper')
+  assert.equal(CARDS.yoyo.name, 'Yoyo')
+  assert.equal(CARDS.taogunka.name, 'Tao Gunka')
+  assert.equal(CARDS.taogunka.type, 'passive')
+  for (const st of ['snatch', 'siphon', 'reflect', 'gamble', 'endure', 'dodge']) {
+    assert.ok(STATUS[st], `Missing STATUS entry for ${st}`)
+  }
+  assert.equal(friendlyError(new Error('target_empty_hand')), 'That player has no cards to steal.')
+
+  const logHtml = renderToStaticMarkup(
+    React.createElement(BattleLog, {
+      entries: [{ id: 'r1', kind: 'hatii', from: 'Bob', target: 'Alice', reflected_by: 'Alice', blocked: false, self: false }],
+    }),
+  )
+  assert.ok(logHtml.includes('Alice reflected Hatii back onto Bob!'))
+
+  const castHtml = renderToStaticMarkup(
+    React.createElement(CardCast, {
+      cast: { key: 'r1', kind: 'dracula', mode: 'public', from: 'Bob', target: 'Alice', reflected_by: 'Alice', blocked: false, self: false },
+      onDone: () => {},
+    }),
+  )
+  assert.ok(castHtml.includes('Alice reflected Dracula back onto Bob!'))
+})
+
+test('computeDashboardStats computes Hall of Champions, Class Meta, Question Mix, Live Snapshot & Readiness', async () => {
+  const { computeDashboardStats } = await mod('/src/lib/dashboardStats.js')
+
+  const quizzes = [
+    { id: 'qz-live', title: 'Friday Arena', status: 'live', join_code: 'ABC123', current_index: 2 },
+    { id: 'qz-draft-empty', title: 'Empty Draft', status: 'draft', join_code: 'DEF456' },
+    { id: 'qz-draft-ready', title: 'Ready Draft', status: 'draft', join_code: 'GHI789' },
+    { id: 'qz-fin', title: 'Finished Quiz', status: 'finished', join_code: 'JKL012' },
+  ]
+  const questions = [
+    { quiz_id: 'qz-live', type: 'single', is_mvp: false },
+    { quiz_id: 'qz-live', type: 'single', is_mvp: true },
+    { quiz_id: 'qz-live', type: 'true_false', is_mvp: false },
+    { quiz_id: 'qz-draft-ready', type: 'pin', is_mvp: true },
+  ]
+  const players = [
+    { quiz_id: 'qz-live' },
+    { quiz_id: 'qz-live' },
+    { quiz_id: 'qz-live' },
+    // Player still on a finished quiz should NOT double-count when match_history exists
+    { quiz_id: 'qz-fin' },
+  ]
+  const matches = [
+    {
+      id: 'm1',
+      quiz_title: 'Match One',
+      played_at: '2026-12-01T10:00:00Z',
+      player_count: 10,
+      winner_name: 'Alice',
+      winner_score: 4200,
+      standings: [
+        { rank: 1, name: 'Alice', job_class: 'assassin', score: 4200 },
+        { rank: 2, name: 'Bob', job_class: 'knight', score: 3500 },
+      ],
+    },
+    {
+      id: 'm2',
+      quiz_title: 'Match Two',
+      played_at: '2026-12-02T10:00:00Z',
+      player_count: 6,
+      winner_name: 'alice',
+      winner_score: 5100,
+      standings: [
+        { rank: 1, name: 'alice', job_class: 'assassin', score: 5100 },
+        { rank: 2, name: 'Cara', job_class: 'priest', score: 4000 },
+      ],
+    },
+    {
+      id: 'm3',
+      quiz_title: 'Match Three',
+      played_at: '2026-12-03T10:00:00Z',
+      player_count: 8,
+      winner_name: 'Bob',
+      winner_score: 3900,
+      standings: [
+        { rank: 1, name: 'Bob', job_class: 'knight', score: 3900 },
+        { rank: 2, name: 'Dave', job_class: 'wizard', score: 3100 },
+      ],
+    },
+  ]
+
+  const res = computeDashboardStats({ quizzes, questions, players, matches, totalMatches: 3 })
+
+  // 1. Hall of Champions & All-Time High Score
+  assert.equal(res.champions[0].name, 'Alice')
+  assert.equal(res.champions[0].wins, 2)
+  assert.equal(res.champions[0].bestScore, 5100)
+  assert.equal(res.champions[1].name, 'Bob')
+  assert.equal(res.champions[1].wins, 1)
+  assert.equal(res.highScore.score, 5100)
+  assert.equal(res.highScore.quizTitle, 'Match Two')
+
+  // 2. Live Room Snapshot
+  assert.equal(res.liveQuizzes.length, 1)
+  assert.equal(res.livePlayersByQuiz.get('qz-live'), 3)
+  assert.equal(res.qCountByQuiz.get('qz-live'), 3)
+
+  // 3. Job Class Meta & Question Mix
+  const assassin = res.classStats.find((c) => c.id === 'assassin')
+  assert.equal(assassin.picks, 2)
+  assert.equal(assassin.wins, 2)
+  assert.equal(assassin.winRate, 100)
+  assert.equal(res.totalClassPicks, 6)
+  assert.equal(res.questionMix.total, 4)
+  assert.equal(res.questionMix.mvpCount, 2)
+  assert.equal(res.questionMix.types[0].id, 'single')
+  assert.equal(res.questionMix.types[0].count, 2)
+
+  // 5. Lifetime stats (24 archived + 3 active live = 27, avg = 8)
+  assert.equal(res.lifetime.quizCount, 4)
+  assert.equal(res.lifetime.liveCount, 1)
+  assert.equal(res.lifetime.questionCount, 4)
+  assert.equal(res.lifetime.matchCount, 3)
+  assert.equal(res.lifetime.totalAdventurers, 27)
+  assert.equal(res.lifetime.avgRoomSize, 8)
+
+  // 6. Pre-Game Readiness Check
+  assert.deepEqual(
+    res.unfinishedDrafts.map((q) => q.id),
+    ['qz-draft-empty'],
+  )
+})
+
+test('ClassLibrary renders all 8 RO Job Classes, portraits, ultimates, fallbacks, BattleLog & SQL hooks', async () => {
+  const { JOB_CLASSES, CLASS_DETAILS, enabledClassesFor, effectivePerk, effectiveUltimateDesc } = await mod('/src/lib/classes.js')
+  const { default: ClassLibrary } = await mod('/src/pages/admin/ClassLibrary.jsx')
+  const { default: BattleLog } = await mod('/src/components/BattleLog.jsx')
+
+  assert.equal(JOB_CLASSES.length, 8)
+  for (const c of JOB_CLASSES) {
+    const d = CLASS_DETAILS[c.id]
+    assert.ok(d, `Missing CLASS_DETAILS for ${c.id}`)
+    assert.ok(d.role && d.skillName && d.trigger && d.mechanics && d.ultimateRules && d.noCardFallback && d.synergies && d.bestFor)
+    assert.ok(c.ultimate && c.ultimateDesc && c.noCardPerk && c.noCardUltimateDesc)
+    assert.ok(fs.existsSync(path.join(ROOT, 'public/classes', `${c.id}.svg`)), `Missing portrait public/classes/${c.id}.svg`)
+  }
+
+  // Per-quiz class filtering & non-card fallback perks
+  const subset = enabledClassesFor({ cards: true, enabled_classes: ['hunter', 'bard'] })
+  assert.deepEqual(subset.map((c) => c.id), ['hunter', 'bard'])
+  const triviaOnly = enabledClassesFor({ cards: false, hide_card_classes: true })
+  assert.deepEqual(triviaOnly.map((c) => c.id), ['knight', 'assassin', 'hunter', 'bard'])
+  const wiz = JOB_CLASSES.find((c) => c.id === 'wizard')
+  assert.ok(effectivePerk(wiz, true).includes('extra card'))
+  assert.ok(effectivePerk(wiz, false).includes('Choice'))
+  assert.ok(effectiveUltimateDesc(wiz, false).includes('+20%'))
+
+  // ClassLibrary renders all 8 classes with portraits
+  const html = renderToStaticMarkup(
+    React.createElement(MemoryRouter, null, React.createElement(ClassLibrary)),
+  )
+  assert.ok(html.includes('All 8 Job Classes'))
+  for (const c of JOB_CLASSES) {
+    assert.ok(html.includes(c.name), `Missing ${c.name} in ClassLibrary`)
+    assert.ok(html.includes(`/classes/${c.id}.svg`), `Missing ClassArt portrait for ${c.id}`)
+    assert.ok(html.includes(c.ultimate), `Missing ultimate for ${c.name}`)
+  }
+
+  // BattleLog renders class ultimates + Kyrie Eleison + Crusader Devotion blocks
+  const logHtml = renderToStaticMarkup(
+    React.createElement(BattleLog, {
+      entries: [
+        { id: 'u1', kind: 'class_knight', from: 'Alice', label: '⚔️ Berserk (2× Streak)', self: true, blocked: false },
+        { id: 'd1', kind: 'kraken', from: 'Bob', target: 'Cara', blocked: true, blocked_by: 'devotion', guardian: 'Dave', self: false },
+        { id: 'k1', kind: 'hatii', from: 'Bob', target: 'Eve', blocked: true, blocked_by: 'kyrie', self: false },
+      ],
+    }),
+  )
+  const unesc = logHtml.replaceAll('&#x27;', "'")
+  assert.ok(unesc.includes('Alice unleashed ⚔️ Berserk (2× Streak)!'))
+  assert.ok(unesc.includes("Dave's Devotion shielded Cara from Bob's Kraken!"))
+  assert.ok(unesc.includes("Eve's Kyrie Eleison blocked Hatii from Bob!"))
+
+  // Schema checks for new class RPCs, columns, and security revokes
+  const sql = fs.readFileSync(path.join(ROOT, 'supabase/schema.sql'), 'utf8')
+  for (const token of [
+    'public.set_my_class(p_quiz uuid, p_class text)',
+    'public.use_class_skill(p_quiz uuid)',
+    'public.resolve_class(p_settings jsonb, p_class text)',
+    'public.deal_starting_hand(p_player uuid, p_quiz uuid, p_class text, p_late boolean)',
+    'card_effects_one_card_per_q',
+    'add column if not exists skill_used',
+    'add column if not exists class_proc',
+    "when p.job_class = 'hunter' then 2.0",
+    "when pl.job_class = 'bard' then 4",
+  ]) {
+    assert.ok(sql.includes(token), `Missing expected SQL definition: ${token}`)
+  }
 })

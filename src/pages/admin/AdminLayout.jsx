@@ -5,7 +5,9 @@ import { useAuth } from '../../context/AuthContext'
 const LINKS = [
   { to: '/admin', label: 'Dashboard', icon: '▦', end: true },
   { to: '/admin/quizzes', label: 'My Quizzes', icon: '☰', end: true },
+  { to: '/admin/history', label: 'Match History', icon: '📜', end: true },
   { to: '/admin/cards', label: 'Card Library', icon: '🂠', end: true },
+  { to: '/admin/classes', label: 'Job Classes', icon: '⚔', end: true },
   { to: '/admin/quizzes/new', label: 'Create Quiz', icon: '＋', end: true },
 ]
 

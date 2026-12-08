@@ -31,7 +31,7 @@ export default function CardHand({
     .sort((a, b) => b.score - a.score)
   const choiceQ = ['single', 'multiple', 'true_false'].includes(questionType)
   const activePicking = disabled || played ? null : picking
-  const canMulligan = Boolean(onMulligan && me?.job_class === 'merchant' && !me?.mulligan_used && totalCards >= 2 && !disabled)
+  const canMulligan = Boolean(onMulligan && me?.job_class === 'merchant' && !me?.mulligan_used && !me?.skill_used && totalCards >= 2 && !disabled)
   const activeSwapping = canMulligan && swapping
 
   useEffect(() => {

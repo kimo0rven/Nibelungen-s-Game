@@ -83,7 +83,18 @@ export default function Watch() {
     fresh.forEach((p) => seen.current.add(p.id))
     const latest = fresh.at(-1)
     if (latest && started.current && Date.now() + offset - new Date(latest.at).getTime() < 8000) {
-      setCast({ key: latest.id, kind: latest.kind, mode: 'public', from: latest.from, target: latest.target, blocked: latest.blocked, self: latest.self })
+      if (!String(latest.kind || '').startsWith('class_')) {
+        setCast({
+          key: latest.id,
+          kind: latest.kind,
+          mode: 'public',
+          from: latest.from,
+          target: latest.target,
+          reflected_by: latest.reflected_by ?? null,
+          blocked: latest.blocked,
+          self: latest.self,
+        })
+      }
       sfx.reveal()
     }
     if (plays) started.current = true
@@ -109,6 +120,11 @@ export default function Watch() {
         <b>{quiz.title}</b>
         <MuteButton />
       </header>
+      {quiz.announcement?.text && (status === 'lobby' || status === 'live') && (
+        <div key={quiz.announcement.at} className="announce-banner static pop-in" role="status">
+          📢 HOST: {quiz.announcement.text}
+        </div>
+      )}
       {(status === 'draft' || status === 'lobby') && (
         <div className="center-page">
           <div className="pixel-box lobby pop-in">

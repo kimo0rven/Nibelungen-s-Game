@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { supabase, friendlyError } from '../../lib/supabase'
 import { useLiveQuiz } from '../../lib/useLiveQuiz'
-import { sfx, startMusic, stopMusic } from '../../lib/sound'
+import { sfx, soundStore, startMusic, stopMusic } from '../../lib/sound'
+import { teamOf } from '../../lib/teams'
+import { classOf, JOB_CLASSES } from '../../lib/classes'
+import ClassArt from '../../components/ClassArt'
 import Leaderboard from '../../components/Leaderboard'
 import QuestionBoard from '../../components/QuestionBoard'
 import Timer from '../../components/Timer'
@@ -27,6 +30,9 @@ export default function HostGame() {
   const [timerExpiredFor, setTimerExpiredFor] = useState(null)
   const [flagAlert, setFlagAlert] = useState(null)
   const [battleLog, setBattleLog] = useState([])
+  const [bans, setBans] = useState([])
+  const [announceText, setAnnounceText] = useState('')
+  const [announcing, setAnnouncing] = useState(false)
   const playersRef = useRef([])
   const revealTokenRef = useRef(0)
   const prevViolationsRef = useRef(null)
@@ -61,6 +67,7 @@ export default function HostGame() {
   }, [flagAlert])
   const closeReport = useCallback(() => setReportId(null), [])
   const cardsOn = quiz?.settings?.cards !== false
+  const classesOn = Boolean(quiz?.settings?.classes)
 
   const status = quiz?.status
   const phase = quiz?.phase
@@ -117,23 +124,28 @@ export default function HostGame() {
   }, [qid, status])
 
   useEffect(() => {
-    if (!cardsOn || status !== 'live') return
+    if ((!cardsOn && !classesOn) || status !== 'live') return
     const ch = supabase
       .channel(`host-fx-${id}`)
       .on('postgres_changes', { schema: 'public', event: 'INSERT', table: 'card_effects', filter: `quiz_id=eq.${id}` }, (p) => {
         const e = p.new
         const name = (pid) => playersRef.current.find((x) => x.id === pid)?.name ?? '???'
+        const reflectedBy = e.data?.reflected_by ?? null
         const entry = {
           id: e.id,
           key: e.id,
           kind: e.kind,
           mode: 'public',
           from: name(e.source_player_id),
-          target: name(e.target_player_id),
+          target: reflectedBy ?? name(e.target_player_id),
+          reflected_by: reflectedBy,
           blocked: e.blocked,
-          self: e.source_player_id === e.target_player_id,
+          blocked_by: e.data?.blocked_by ?? null,
+          guardian: e.data?.guardian ?? null,
+          label: e.data?.label ?? null,
+          self: e.source_player_id === e.target_player_id && !reflectedBy,
         }
-        setCast(entry)
+        if (!String(e.kind || '').startsWith('class_')) setCast(entry)
         setBattleLog((prev) => [...prev.filter((x) => x.id !== entry.id).slice(-7), entry])
         sfx.reveal()
       })
@@ -141,7 +153,7 @@ export default function HostGame() {
     return () => {
       supabase.removeChannel(ch)
     }
-  }, [cardsOn, status, id])
+  }, [cardsOn, classesOn, status, id])
 
   const qAnswers = q ? answers.filter((a) => a.question_id === q.id) : []
   const allAnswered = status === 'live' && phase === 'question' && players.length > 0 && qAnswers.length >= players.length
@@ -173,11 +185,63 @@ export default function HostGame() {
     }
   }, [id, qid])
 
+  const loadBans = useCallback(async () => {
+    const { data } = await supabase.from('bans').select('*').eq('quiz_id', id)
+    if (data) setBans(data)
+  }, [id])
+
+  useEffect(() => {
+    if (status === 'lobby' || status === 'live') loadBans()
+  }, [status, loadBans])
+
   const kick = async (p, ban) => {
     if (!confirm(`${ban ? 'Ban' : 'Remove'} ${p.name}?`)) return
     const { error: e } = await supabase.rpc('kick_player', { p_quiz: id, p_player: p.id, p_ban: ban })
     if (e) setActionError(friendlyError(e))
+    else if (ban) loadBans()
   }
+
+  const unban = async (b) => {
+    setActionError(null)
+    const { error: e } = await supabase.rpc('unban_player', { p_quiz: id, p_ban: b.id })
+    if (e) setActionError(friendlyError(e))
+    else loadBans()
+  }
+
+  const cycleTeam = async (p, teamCount) => {
+    if (!teamCount) return
+    setActionError(null)
+    const nextTeam = ((p.team ?? -1) + 1) % teamCount
+    const { error: e } = await supabase.rpc('set_player_team', { p_quiz: id, p_player: p.id, p_team: nextTeam })
+    if (e) setActionError(friendlyError(e))
+    else sfx.select()
+  }
+
+  const sendAnnouncement = async (msg) => {
+    setAnnouncing(true)
+    setActionError(null)
+    const { error: e } = await supabase.rpc('broadcast_announcement', { p_quiz: id, p_message: msg })
+    setAnnouncing(false)
+    if (e) return setActionError(friendlyError(e))
+    if (msg.trim()) {
+      sfx.select()
+      setAnnounceText('')
+    }
+  }
+
+  const overrideAnswer = useCallback(
+    async (answer, nextCorrect) => {
+      setActionError(null)
+      const { error: e } = await supabase.rpc('override_answer', {
+        p_quiz: id,
+        p_answer: answer.id,
+        p_correct: nextCorrect,
+      })
+      if (e) setActionError(friendlyError(e))
+      else sfx.select()
+    },
+    [id],
+  )
 
   const autoAdvance = Boolean(quiz?.settings?.auto_advance)
   const revealSeconds = quiz?.settings?.reveal_seconds || 6
@@ -186,6 +250,35 @@ export default function HostGame() {
     const t = setTimeout(() => act('next'), revealSeconds * 1000)
     return () => clearTimeout(t)
   }, [autoAdvance, status, phase, paused, revealSeconds, qid, act])
+
+  // Host keyboard shortcuts: Space = Pause/Resume, Enter/ArrowRight = Reveal Early / Next, M = Mute.
+  useEffect(() => {
+    if (status !== 'live' || reportId) return
+    const onKey = (e) => {
+      const tag = e.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.code === 'Space') {
+        if (phase === 'question' || (phase === 'reveal' && autoAdvance)) {
+          e.preventDefault()
+          act(paused ? 'resume' : 'pause')
+        }
+      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        if (phase === 'reveal') {
+          e.preventDefault()
+          act('next')
+        } else if (phase === 'question' && !paused && (allAnswered || timerExpiredFor === qid)) {
+          e.preventDefault()
+          act('reveal')
+        }
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault()
+        soundStore.toggle()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [status, phase, paused, autoAdvance, allAnswered, timerExpiredFor, qid, reportId, act])
 
   if (error) return <p className="error-text">{error.message}</p>
   if (!quizLoaded) return <p className="muted">Loading…</p>
@@ -250,6 +343,33 @@ export default function HostGame() {
       </header>
       {actionError && <p className="error-text">{actionError}</p>}
 
+      {(status === 'lobby' || status === 'live') && (
+        <form
+          className="announce-bar"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (announceText.trim()) sendAnnouncement(announceText)
+          }}
+        >
+          <input
+            className="input announce-input"
+            maxLength={160}
+            placeholder="📢 Broadcast an announcement to all players & big-screen…"
+            value={announceText}
+            onChange={(e) => setAnnounceText(e.target.value)}
+          />
+          <button className="btn small" disabled={announcing || !announceText.trim()}>SEND</button>
+          {quiz.announcement?.text && (
+            <button type="button" className="btn small ghost" onClick={() => sendAnnouncement('')}>
+              CLEAR BANNER
+            </button>
+          )}
+        </form>
+      )}
+      {quiz.announcement?.text && (status === 'lobby' || status === 'live') && (
+        <div className="host-announcement">📢 LIVE BANNER: {quiz.announcement.text}</div>
+      )}
+
       {(status === 'draft' || status === 'lobby') && (
         <div className="stage">
           <div className="stage-main">
@@ -271,14 +391,60 @@ export default function HostGame() {
                   {quiz.settings?.allow_spectators !== false && (
                     <button className="btn ghost" onClick={copyWatch}>{copied === 'watch' ? 'COPIED!' : 'COPY BIG-SCREEN LINK'}</button>
                   )}
+                  {classesOn && players.length > 0 && (() => {
+                    const counts = JOB_CLASSES
+                      .map((c) => ({ ...c, n: players.filter((p) => p.job_class === c.id).length }))
+                      .filter((c) => c.n > 0)
+                    return counts.length > 0 ? (
+                      <div className="party-comp" title="Party class distribution">
+                        {counts.map((c) => (
+                          <span key={c.id} className="party-pill" style={{ borderColor: c.color, color: c.color }}>
+                            <ClassArt id={c.id} className="party-art" /> {c.name} ×{c.n}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null
+                  })()}
                   <div className="chips">
-                    {players.map((p) => (
+                    {players.map((p) => {
+                      const pc = classOf(p.job_class)
+                      return (
                       <span key={p.id} className="chip pop-in">
-                        {p.name} <button className="chip-x" onClick={() => kick(p, false)} aria-label={`Remove ${p.name}`}>✕</button>
+                        {pc && <ClassArt id={pc.id} className="chip-class-art" />}
+                        {p.name}
+                        {teamCount > 0 && (
+                          <button
+                            type="button"
+                            className="chip-team"
+                            style={{ background: teamOf(p.team ?? 0).color }}
+                            title="Click to switch team"
+                            onClick={() => cycleTeam(p, teamCount)}
+                          >
+                            {teamOf(p.team ?? 0).name}
+                          </button>
+                        )}
+                        <button className="chip-x" onClick={() => kick(p, false)} aria-label={`Remove ${p.name}`}>✕</button>
                         <button className="chip-x" onClick={() => kick(p, true)} aria-label={`Ban ${p.name}`}>🚫</button>
                       </span>
-                    ))}
+                      )
+                    })}
                   </div>
+                  {teamCount > 0 && players.length > 0 && (
+                    <p className="muted tip-sm">Tip: Click any player’s team tag to move them to another team.</p>
+                  )}
+                  {bans.length > 0 && (
+                    <div className="ban-box">
+                      <b>🚫 Banned ({bans.length}):</b>
+                      <div className="chips">
+                        {bans.map((b) => (
+                          <span key={b.id} className="chip ban-chip">
+                            {b.name_lower}
+                            <button type="button" className="chip-x" onClick={() => unban(b)} title="Unban player">Unban</button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <p className="blink">{players.length} PLAYER{players.length === 1 ? '' : 'S'} WAITING</p>
                   <div className="actions center">
                     <button className="btn big" disabled={players.length === 0} onClick={() => act('start')}>START ▶</button>
@@ -320,7 +486,7 @@ export default function HostGame() {
                 />
                 )}
                 <QuestionBoard key={`board-${q.id}`} question={q} phase={phase} answerKey={answerKey} myAnswer={null} onSubmit={null}>
-                  {phase === 'reveal' && <Distribution q={q} answers={qAnswers} />}
+                  {phase === 'reveal' && <Distribution q={q} answers={qAnswers} players={players} onOverride={overrideAnswer} />}
                 </QuestionBoard>
                 {paused && <p className="pause-banner blink">⏸ PAUSED</p>}
                 <div className="actions center">
@@ -348,6 +514,7 @@ export default function HostGame() {
                   )}
                   <button className="btn ghost" onClick={() => confirm('End the quiz now?') && act('finish')}>END QUIZ</button>
                 </div>
+                <p className="muted shortcut-hint">Shortcuts: [Space] Pause/Resume · [→ / Enter] Reveal Early / Next · [M] Mute</p>
               </>
             ) : (
               <p className="blink">LOADING…</p>
@@ -356,6 +523,19 @@ export default function HostGame() {
           <div className="side-col">
             <Leaderboard players={players} showFlags teamCount={teamCount} showStreaks={showStreaks} onKick={kick} onSelect={(p) => setReportId(p.id)} />
             {cardsOn && <BattleLog entries={battleLog} />}
+            {bans.length > 0 && (
+              <div className="pixel-box ban-panel">
+                <div className="battle-log-head">🚫 BANNED ({bans.length})</div>
+                <div className="chips">
+                  {bans.map((b) => (
+                    <span key={b.id} className="chip ban-chip">
+                      {b.name_lower}
+                      <button type="button" className="chip-x" onClick={() => unban(b)}>Unban</button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -383,20 +563,43 @@ export default function HostGame() {
           answers={answers}
           quiz={quiz}
           onClose={closeReport}
+          onOverride={overrideAnswer}
         />
       )}
     </div>
   )
 }
 
-function Distribution({ q, answers }) {
+function Distribution({ q, answers, players, onOverride }) {
   if (!['single', 'multiple', 'true_false'].includes(q.type)) {
     const ok = answers.filter((a) => a.is_correct).length
     const partial = answers.filter((a) => !a.is_correct && !a.skipped && (a.points ?? 0) > 0).length
+    const byPlayer = Object.fromEntries((players ?? []).map((p) => [p.id, p.name]))
+    const reviewable = (q.type === 'text' || q.type === 'number') ? answers.filter((a) => !a.skipped) : []
     return (
-      <p className="you-said">
-        {ok} of {answers.length} answered correctly{partial > 0 ? ` · ${partial} partial` : ''}
-      </p>
+      <div className="dist-wrap">
+        <p className="you-said">
+          {ok} of {answers.length} answered correctly{partial > 0 ? ` · ${partial} partial` : ''}
+        </p>
+        {reviewable.length > 0 && onOverride && (
+          <div className="override-list">
+            {reviewable.map((a) => (
+              <div key={a.id} className={`override-row ${a.is_correct ? 'ok' : 'bad'}`}>
+                <span>
+                  <b>{byPlayer[a.player_id] ?? 'Player'}:</b> {q.type === 'text' ? a.answer?.text : String(a.answer?.number ?? '')}
+                </span>
+                <button
+                  type="button"
+                  className={`abtn small ${a.is_correct ? 'danger' : 'primary'}`}
+                  onClick={() => onOverride(a, !a.is_correct)}
+                >
+                  {a.is_correct ? 'Mark wrong' : '✔ Mark right'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     )
   }
   const count = (o) => answers.filter((a) => a.answer.selected?.includes(o.id)).length

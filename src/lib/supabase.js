@@ -37,6 +37,7 @@ const ERRORS = {
   too_hot: "It's too hot to touch!",
   no_card: "You don't have that card.",
   target_answered: 'That player already answered.',
+  target_empty_hand: 'That player has no cards to steal.',
   untargetable: 'That player cannot be targeted this question.',
   already_afflicted: 'That player is already afflicted this question.',
   cannot_target_teammate: "You can't target a teammate.",
@@ -44,6 +45,7 @@ const ERRORS = {
   card_unavailable: "That card can't be used on this question.",
   cards_off: 'Cards are disabled in this quiz.',
   passive_card: 'That card triggers automatically.',
+  hand_full: 'Your hand is already full (6 cards max). Play a card first!',
   no_questions: 'Add at least one question first.',
 }
 

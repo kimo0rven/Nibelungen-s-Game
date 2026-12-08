@@ -2,6 +2,7 @@ import { sfx } from '../lib/sound'
 import { useEffect, useRef } from 'react'
 import { sortPlayers, teamOf, teamStandings } from '../lib/teams'
 import { classOf } from '../lib/classes'
+import ClassArt from './ClassArt'
 
 const ROW = 52
 const MEDALS = ['🥇', '🥈', '🥉']
@@ -47,7 +48,7 @@ export default function Leaderboard({ players, meId, showFlags = false, teamCoun
                 {teamCount > 0 && p.team != null && <span className="lb-team" style={{ background: teamOf(p.team).color }} title={teamOf(p.team).name} />}
                 {classOf(p.job_class) && (
                   <span className="lb-class" title={`${classOf(p.job_class).name}: ${classOf(p.job_class).perk}`}>
-                    {classOf(p.job_class).icon}
+                    <ClassArt id={p.job_class} className="lb-class-art" />
                   </span>
                 )}
                 {onSelect ? (

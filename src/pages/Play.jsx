@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { sortPlayers, teamOf } from '../lib/teams'
-import { classOf, JOB_CLASSES, PODIUM_TITLES } from '../lib/classes'
+import { classOf, effectivePerk, effectiveUltimateDesc, enabledClassesFor, PODIUM_TITLES } from '../lib/classes'
 import { CARDS, STATUS } from '../lib/cards'
+import ClassArt from '../components/ClassArt'
 import CardHand from '../components/CardHand'
 import CardCast from '../components/CardCast'
 import MvpBanner from '../components/MvpBanner'
@@ -49,6 +50,8 @@ export default function Play() {
         if (cancelled) return
         setInfo(pub)
         setPlayer(mine)
+        const allowed = enabledClassesFor(pub)
+        if (allowed.length) setJobClass(allowed[0].id)
       } catch (e) {
         if (!cancelled) setError(friendlyError(e))
       } finally {
@@ -136,29 +139,35 @@ export default function Play() {
               />
             </>
           )}
-          {!rejoin && info.classes && (
-            <div className="class-picker">
-              <div className="class-label">CHOOSE YOUR JOB CLASS</div>
-              <div className="class-grid">
-                {JOB_CLASSES.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={`class-opt ${jobClass === c.id ? 'sel' : ''}`}
-                    style={{ '--cc': c.color }}
-                    onClick={() => {
-                      sfx.select()
-                      setJobClass(c.id)
-                    }}
-                  >
-                    <span className="class-ico">{c.icon}</span>
-                    <b>{c.name}</b>
-                    <small>{c.perk}</small>
-                  </button>
-                ))}
+          {!rejoin && info.classes && (() => {
+            const avail = enabledClassesFor(info)
+            const cardsEnabled = info.cards !== false
+            return (
+              <div className="class-picker">
+                <div className="class-label">
+                  CHOOSE YOUR JOB CLASS{!cardsEnabled ? ' (TRIVIA MODE)' : ''}
+                </div>
+                <div className="class-grid">
+                  {avail.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`class-opt ${jobClass === c.id ? 'sel' : ''}`}
+                      style={{ '--cc': c.color }}
+                      onClick={() => {
+                        sfx.select()
+                        setJobClass(c.id)
+                      }}
+                    >
+                      <ClassArt id={c.id} className="class-opt-art" />
+                      <b>{c.name}</b>
+                      <small>{effectivePerk(c, cardsEnabled)}</small>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )
+          })()}
           {error && <p className="error-text">{error}</p>}
           <button className="btn big" disabled={busy || !name.trim() || (rejoin && pin.length < 6)}>
             {busy ? '…' : rejoin ? 'REJOIN ▶' : 'ENTER ▶'}
@@ -185,6 +194,9 @@ function PlayGame({ quizId, player, onKicked }) {
   const [now, setNow] = useState(() => Date.now())
   const seenFx = useRef(new Set())
   const [pinShown, setPinShown] = useState(null)
+  const [dismissedAnnounce, setDismissedAnnounce] = useState(null)
+  const [switchingClass, setSwitchingClass] = useState(false)
+  const [castingSkill, setCastingSkill] = useState(false)
 
   const q = quiz && questions.find((x) => x.idx === quiz.current_index)
   const qid = q?.id
@@ -197,6 +209,7 @@ function PlayGame({ quizId, player, onKicked }) {
   const teamCount = quiz?.settings?.team_mode ? quiz.settings.team_count || 2 : 0
   const showStreaks = quiz?.settings?.streaks !== false
   const cardsOn = quiz?.settings?.cards !== false
+  const classesOn = Boolean(quiz?.settings?.classes)
   const visualsOn = quiz?.settings?.visual_effects !== false
 
   useEffect(() => {
@@ -230,10 +243,10 @@ function PlayGame({ quizId, player, onKicked }) {
   }, [qid])
 
   const loadCards = useCallback(async () => {
-    if (!qid || !cardsOn) return
+    if (!qid || (!cardsOn && !classesOn)) return
     const { data } = await supabase.rpc('get_my_cards', { p_question: qid })
     setCards(data)
-  }, [qid, cardsOn])
+  }, [qid, cardsOn, classesOn])
 
   useEffect(() => {
     setCards(null)
@@ -243,7 +256,7 @@ function PlayGame({ quizId, player, onKicked }) {
 
   // Effects are pushed over realtime (RLS lets a target read only effects aimed at them); the poll is a safety net.
   useEffect(() => {
-    if (!cardsOn || status !== 'live') return
+    if ((!cardsOn && !classesOn) || status !== 'live') return
     const ch = supabase
       .channel(`fx-${quizId}`)
       .on('postgres_changes', { schema: 'public', event: '*', table: 'card_effects', filter: `quiz_id=eq.${quizId}` }, loadCards)
@@ -253,13 +266,13 @@ function PlayGame({ quizId, player, onKicked }) {
       clearInterval(poll)
       supabase.removeChannel(ch)
     }
-  }, [cardsOn, status, quizId, loadCards])
+  }, [cardsOn, classesOn, status, quizId, loadCards])
 
   useEffect(() => {
-    if (!cardsOn || phase !== 'question') return
+    if ((!cardsOn && !classesOn) || phase !== 'question') return
     const id = setInterval(() => setNow(Date.now()), 250)
     return () => clearInterval(id)
-  }, [cardsOn, phase, qid])
+  }, [cardsOn, classesOn, phase, qid])
 
   useEffect(() => {
     for (const e of cards?.effects ?? []) {
@@ -311,7 +324,13 @@ function PlayGame({ quizId, player, onKicked }) {
     const { data, error } = await supabase.rpc('play_card', { p_quiz: quizId, p_kind: kind, p_target: target ?? null })
     if (error) return setSubmitError(friendlyError(error))
     sfx.reveal()
-    setCast({ key: `${Date.now()}-${Math.random()}`, kind, mode: data.blocked ? 'blocked' : 'play', target: data.self ? null : data.target })
+    setCast({
+      key: `${Date.now()}-${Math.random()}`,
+      kind,
+      mode: data.reflected ? 'hit' : data.blocked ? 'blocked' : 'play',
+      reflected_by: data.reflected_by ?? null,
+      target: data.self ? null : data.target,
+    })
     if (kind === 'osiris') {
       const { data: mine } = await supabase.rpc('get_my_answer', { p_question: qid })
       setMyAnswer(mine)
@@ -320,9 +339,19 @@ function PlayGame({ quizId, player, onKicked }) {
     setCardNote(
       data.self
         ? `${CARDS[kind].name} activated!`
-        : data.blocked
-          ? `Blocked! ${data.target} was protected by an immunity card.`
-          : `${CARDS[kind].name} hit ${data.target}!`,
+        : data.reflected
+          ? `🪞 Reflected! ${data.reflected_by}'s Maya bounced ${CARDS[kind].name} back onto you!`
+          : data.blocked
+            ? data.blocked_by === 'devotion'
+              ? `🛡️ Blocked! ${data.guardian}'s Crusader Devotion protected ${data.target}!`
+              : data.blocked_by === 'kyrie'
+                ? `✝️ Blocked! ${data.target}'s Priest Kyrie Eleison absorbed ${CARDS[kind].name}!`
+                : data.blocked_by === 'guard'
+                  ? `🛡️ Blocked! ${data.target}'s Crusader Guard absorbed ${CARDS[kind].name}!`
+                  : `Blocked! ${data.target} was protected by an immunity card.`
+            : data.stolen
+              ? `🪲 Stole ${CARDS[data.stolen]?.name ?? data.stolen} from ${data.target}!`
+              : `${CARDS[kind].name} hit ${data.target}!`,
     )
     loadCards()
   }
@@ -333,6 +362,33 @@ function PlayGame({ quizId, player, onKicked }) {
     if (error) return setSubmitError(friendlyError(error))
     sfx.reveal()
     setCardNote(`💰 Merchant Swap! Drew ${CARDS[data.gained]?.name ?? data.gained}!`)
+    loadCards()
+  }
+
+  const switchLobbyClass = async (nextClass) => {
+    if (switchingClass || nextClass === (me?.job_class ?? player.job_class)) return
+    setSubmitError(null)
+    setSwitchingClass(true)
+    const { error } = await supabase.rpc('set_my_class', { p_quiz: quizId, p_class: nextClass })
+    setSwitchingClass(false)
+    if (error) setSubmitError(friendlyError(error))
+    else sfx.select()
+  }
+
+  const activateUltimate = async () => {
+    if (castingSkill) return
+    setSubmitError(null)
+    setCastingSkill(true)
+    const { data, error } = await supabase.rpc('use_class_skill', { p_quiz: quizId })
+    setCastingSkill(false)
+    if (error) return setSubmitError(friendlyError(error))
+    sfx.reveal()
+    setCardNote(
+      data?.gained
+        ? `${data.label} — Drew ${CARDS[data.gained]?.name ?? data.gained}!`
+        : `${data?.label || 'Class Ultimate'} activated!`,
+    )
+    if (data?.status === 'class_sanctuary') setExpiredFor(null)
     loadCards()
   }
 
@@ -361,19 +417,28 @@ function PlayGame({ quizId, player, onKicked }) {
     </div>
   )
 
+  const ann = quiz.announcement?.text && quiz.announcement.at !== dismissedAnnounce ? quiz.announcement : null
+  const announcementBanner = ann && (
+    <div key={ann.at} className="announce-banner pop-in" role="status" onClick={() => setDismissedAnnounce(ann.at)}>
+      📢 HOST: {ann.text} <span className="muted">(tap to dismiss)</span>
+    </div>
+  )
+
   const myClass = classOf(me?.job_class ?? player.job_class)
   const header = (
     <header className="hud">
       <span className="hud-name">
         {myClass ? (
-          <span title={`${myClass.name}: ${myClass.perk}`} style={{ color: myClass.color }}>
-            {myClass.icon}{' '}
+          <span className="hud-class-badge" title={`${myClass.name}: ${effectivePerk(myClass, cardsOn)}`} style={{ color: myClass.color }}>
+            <ClassArt id={myClass.id} className="hud-class-art" />
           </span>
         ) : (
           '✦ '
         )}
         {player.name}
-        {me?.class_shield && <span title="Priest Kyrie Eleison shield active"> 🛡</span>}
+        {me?.class_shield && (
+          <span title={myClass?.id === 'crusader' ? 'Crusader Shield active' : cardsOn ? 'Priest Kyrie Eleison shield active' : 'Priest Safety Wall streak save ready'}> 🛡</span>
+        )}
         {teamCount > 0 && me?.team != null && (
           <span className="team-tag" style={{ color: teamOf(me.team).color }}> [{teamOf(me.team).name}]</span>
         )}
@@ -394,24 +459,55 @@ function PlayGame({ quizId, player, onKicked }) {
       </div>
     )
 
-  if (status === 'lobby')
+  if (status === 'lobby') {
+    const lobbyClasses = classesOn ? enabledClassesFor(quiz.settings) : []
     return (
       <div className="game-page">
+        {announcementBanner}
         {header}
         <div className="center-page">
           <div className="pixel-box lobby pop-in">
             <h2>{quiz.title}</h2>
             <p className="blink">THE HOST OPENS THE PORTAL…</p>
-            <p>You're in as <b>{player.name}</b></p>
+            <p>You're in as <b>{player.name}</b>{myClass ? <> · <span style={{ color: myClass.color }}>{myClass.name}</span></> : ''}</p>
+            {classesOn && lobbyClasses.length > 1 && (
+              <div className="lobby-class-switch">
+                <div className="class-label">SWITCH CLASS WHILE WAITING</div>
+                <div className="class-grid compact">
+                  {lobbyClasses.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={switchingClass}
+                      className={`class-opt ${myClass?.id === c.id ? 'sel' : ''}`}
+                      style={{ '--cc': c.color }}
+                      onClick={() => switchLobbyClass(c.id)}
+                    >
+                      <ClassArt id={c.id} className="class-opt-art sm" />
+                      <b>{c.name}</b>
+                      <small>{effectivePerk(c, cardsOn)}</small>
+                    </button>
+                  ))}
+                </div>
+                {submitError && <p className="error-text">{submitError}</p>}
+              </div>
+            )}
             <div className="chips">
-              {players.map((p, i) => (
-                <span key={p.id} className="chip pop-in" style={{ animationDelay: `${Math.min(i, 20) * 40}ms` }}>{p.name}</span>
-              ))}
+              {players.map((p, i) => {
+                const pc = classOf(p.job_class)
+                return (
+                  <span key={p.id} className="chip pop-in" style={{ animationDelay: `${Math.min(i, 20) * 40}ms` }}>
+                    {pc && <ClassArt id={pc.id} className="chip-class-art" />}
+                    {p.name}
+                  </span>
+                )
+              })}
             </div>
           </div>
         </div>
       </div>
     )
+  }
 
   if (status === 'finished') {
     const place = sortPlayers(players).findIndex((p) => p.id === player.id) + 1
@@ -454,6 +550,7 @@ function PlayGame({ quizId, player, onKicked }) {
   return (
     <div className="game-page no-select">
       {guard}
+      {announcementBanner}
       {header}
       <CardCast cast={cast} onDone={() => setCast(null)} />
       {blinded && <div className="blackout" role="status">🌑 BLINDED BY DARKNESS…</div>}
@@ -501,11 +598,44 @@ function PlayGame({ quizId, player, onKicked }) {
                       </span>
                     ))}
                     {recentBlocks.map((e) => (
-                      <span key={e.id} className="fx-chip good">🛡 Blocked {STATUS[e.status]?.label?.toLowerCase()} from {e.from}</span>
+                      <span key={e.id} className="fx-chip good">
+                        {e.data?.blocked_by === 'devotion'
+                          ? `🛡 ${e.data.guardian}'s Devotion blocked ${STATUS[e.status]?.label?.toLowerCase()} from ${e.from}`
+                          : e.data?.blocked_by === 'kyrie'
+                            ? `✝️ Kyrie Eleison blocked ${STATUS[e.status]?.label?.toLowerCase()} from ${e.from}`
+                            : e.data?.blocked_by === 'guard'
+                              ? `🛡 Guard blocked ${STATUS[e.status]?.label?.toLowerCase()} from ${e.from}`
+                              : `🛡 Blocked ${STATUS[e.status]?.label?.toLowerCase()} from ${e.from}`}
+                      </span>
                     ))}
                   </div>
                 )}
                 {paused && phase === 'question' && <p className="pause-banner blink">⏸ GAME PAUSED</p>}
+                {classesOn && myClass && phase === 'question' && !(myClass.id === 'merchant' && cardsOn) && (() => {
+                  const used = Boolean(me?.skill_used || me?.mulligan_used)
+                  const needsBeforeAnswer =
+                    ['knight', 'hunter', 'bard'].includes(myClass.id) ||
+                    (!cardsOn && ['wizard', 'priest', 'assassin', 'merchant', 'crusader'].includes(myClass.id))
+                  const disabled = used || paused || expired || castingSkill || (needsBeforeAnswer && Boolean(myAnswer))
+                  return (
+                    <div className="ult-bar">
+                      <button
+                        type="button"
+                        className={`btn small ult-btn ${used ? 'used' : ''}`}
+                        style={{ '--cc': myClass.color }}
+                        disabled={disabled}
+                        onClick={activateUltimate}
+                      >
+                        <ClassArt id={myClass.id} className="ult-art" />
+                        <span>
+                          {used
+                            ? `${myClass.ultimate.toUpperCase()} USED ✓`
+                            : `${myClass.ultimate.toUpperCase()} — ${effectiveUltimateDesc(myClass, cardsOn)}`}
+                        </span>
+                      </button>
+                    </div>
+                  )
+                })()}
                 {cardsOn && cards && (
                   <CardHand
                     hand={cards.hand}
@@ -536,18 +666,26 @@ function PlayGame({ quizId, player, onKicked }) {
                 {submitError && <p className="error-text">{submitError}</p>}
                 {phase === 'reveal' && (() => {
                   const partial = Boolean(myAnswer && !myAnswer.skipped && !myAnswer.is_correct && (myAnswer.points ?? 0) > 0)
+                  const gambleLost = Boolean(myAnswer && !myAnswer.skipped && !myAnswer.is_correct && (myAnswer.points ?? 0) < 0)
                   const cls = myAnswer?.is_correct ? 'good' : partial ? 'partial' : 'bad'
                   return (
                     <div className={`result pop-in ${cls}`}>
-                      {myAnswer?.skipped
-                        ? '↷ SKIPPED'
-                        : myAnswer
-                          ? myAnswer.is_correct
-                            ? `✔ CORRECT! +${myAnswer.points}${myAnswer.bonus ? ` (+${myAnswer.bonus} streak)` : ''}`
-                            : partial
-                              ? `◐ PARTIAL! +${myAnswer.points}`
-                              : '✘ WRONG'
-                          : '… NO ANSWER'}
+                      <div>
+                        {myAnswer?.skipped
+                          ? '↷ SKIPPED'
+                          : myAnswer
+                            ? myAnswer.is_correct
+                              ? `✔ CORRECT! +${myAnswer.points}${myAnswer.bonus ? ` (+${myAnswer.bonus} bonus)` : ''}`
+                              : partial
+                                ? `◐ PARTIAL! +${myAnswer.points}`
+                                : gambleLost
+                                  ? `✘ WRONG · ${myAnswer.points} (${myAnswer.class_proc?.includes('Berserk') ? 'Berserk Backfire' : 'Bloody Knight All-In'})`
+                                  : '✘ WRONG'
+                            : '… NO ANSWER'}
+                      </div>
+                      {myAnswer?.class_proc && (
+                        <div className="class-proc-flash pop-in">✦ {myAnswer.class_proc}</div>
+                      )}
                     </div>
                   )
                 })()}

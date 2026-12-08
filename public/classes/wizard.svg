@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="#391c63"/>
+      <stop offset="100%" stop-color="#0b152a"/>
+    </radialGradient>
+    <radialGradient id="orb" cx="38%" cy="34%" r="60%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="40%" stop-color="#d7a8ff"/>
+      <stop offset="100%" stop-color="#6b2bbf"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="18" fill="url(#bg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="14" fill="none" stroke="#c58bff" stroke-width="3" opacity="0.85"/>
+  <!-- Arcane Magic Circle -->
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#c58bff" stroke-width="2" stroke-dasharray="6 4" opacity="0.55"/>
+  <!-- Wizard Hat Silhouette + Brim -->
+  <path d="M64 16 L88 64 L40 64 Z" fill="#2b1750" stroke="#e4c2ff" stroke-width="2.5" stroke-linejoin="round"/>
+  <ellipse cx="64" cy="64" rx="42" ry="11" fill="#3b2070" stroke="#f5c542" stroke-width="2.5"/>
+  <path d="M47 54 Q64 60 81 54 L84 61 Q64 68 44 61 Z" fill="#f5c542"/>
+  <!-- Glowing Crystal Orb below -->
+  <circle cx="64" cy="91" r="18" fill="url(#orb)" stroke="#f5c542" stroke-width="3"/>
+  <path d="M48 104 Q64 96 80 104 L76 112 L52 112 Z" fill="#f5c542"/>
+  <!-- Sparkles -->
+  <path d="M27 34 L30 26 L33 34 L41 37 L33 40 L30 48 L27 40 L19 37 Z" fill="#ffe78a"/>
+  <path d="M97 44 L99 39 L101 44 L106 46 L101 48 L99 53 L97 48 L92 46 Z" fill="#7ce8ff"/>
+</svg>

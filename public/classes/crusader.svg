@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#14376b"/>
+      <stop offset="100%" stop-color="#0b152a"/>
+    </radialGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#69b3ff"/>
+      <stop offset="100%" stop-color="#1d4f9e"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="18" fill="url(#bg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="14" fill="none" stroke="#5ea8ff" stroke-width="3" opacity="0.85"/>
+  <!-- Royal Paladin Kite Shield -->
+  <path d="M64 18 L100 32 V62 C100 88 82 104 64 112 C46 104 28 88 28 62 V32 Z" fill="url(#shield)" stroke="#f5c542" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M64 26 L92 37 V61 C92 82 78 95 64 103 C50 95 36 82 36 61 V37 Z" fill="none" stroke="#c7e4ff" stroke-width="1.8" opacity="0.65"/>
+  <!-- Golden Crusader Cross -->
+  <path d="M58 34 H70 V54 H88 V66 H70 V94 H58 V66 H40 V54 H58 Z" fill="#ffe78a" stroke="#14376b" stroke-width="2"/>
+</svg>

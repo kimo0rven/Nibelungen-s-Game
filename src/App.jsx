@@ -13,6 +13,8 @@ const Dashboard = lazy(() => import('./pages/admin/Dashboard'))
 const QuizList = lazy(() => import('./pages/admin/QuizList'))
 const QuizEditor = lazy(() => import('./pages/admin/QuizEditor'))
 const CardLibrary = lazy(() => import('./pages/admin/CardLibrary'))
+const ClassLibrary = lazy(() => import('./pages/admin/ClassLibrary'))
+const MatchHistory = lazy(() => import('./pages/admin/MatchHistory'))
 const HostGame = lazy(() => import('./pages/admin/HostGame'))
 
 // Embers drift behind the player-facing and host-game screens only.
@@ -56,6 +58,8 @@ const router = createBrowserRouter([
           { path: 'quizzes/new', element: <QuizEditor key="new" /> },
           { path: 'quizzes/:id/edit', element: <QuizEditor key="edit" /> },
           { path: 'cards', element: <CardLibrary /> },
+          { path: 'classes', element: <ClassLibrary /> },
+          { path: 'history', element: <MatchHistory /> },
           { path: 'quizzes/:id/host', element: <HostGame /> },
         ],
       },

@@ -24,7 +24,7 @@ function describe(q, a) {
 }
 
 // Host-only breakdown of one player's results. The question in progress stays hidden until its reveal.
-export default function PlayerReport({ player, questions, answers, quiz, onClose }) {
+export default function PlayerReport({ player, questions, answers, quiz, onClose, onOverride = null }) {
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -64,6 +64,15 @@ export default function PlayerReport({ player, questions, answers, quiz, onClose
                       : 'No answer'}
                   </small>
                 </span>
+                {onOverride && a && !a.skipped && (
+                  <button
+                    type="button"
+                    className={`abtn small override-btn ${a.is_correct ? 'danger' : 'primary'}`}
+                    onClick={() => onOverride(a, !a.is_correct)}
+                  >
+                    {a.is_correct ? 'Mark wrong' : '✔ Mark right'}
+                  </button>
+                )}
               </li>
             )
           })}

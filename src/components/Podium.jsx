@@ -1,5 +1,6 @@
 import { sortPlayers } from '../lib/teams'
 import { classOf, PODIUM_TITLES } from '../lib/classes'
+import ClassArt from './ClassArt'
 
 export default function Podium({ players }) {
   const top = sortPlayers(players).slice(0, 3)
@@ -15,7 +16,7 @@ export default function Podium({ players }) {
           <div key={p.id} className={`podium-col rank-${rank + 1}`}>
             <div className="podium-title">{PODIUM_TITLES[rank]}</div>
             <div className="podium-name">
-              {classOf(p.job_class) && <span title={classOf(p.job_class).name}>{classOf(p.job_class).icon} </span>}
+              {classOf(p.job_class) && <ClassArt id={p.job_class} className="podium-class-art" />}
               {p.name}
             </div>
             <div className="podium-score">{p.score}</div>
